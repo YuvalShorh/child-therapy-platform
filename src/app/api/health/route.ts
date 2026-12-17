@@ -1,3 +1,4 @@
+import { RoomServiceClient } from "livekit-server-sdk";
 import { createAdminClient } from "@/lib/supabase/server";
 
 // Setup check: says which pieces are configured and working, never the values.
@@ -32,6 +33,18 @@ export async function GET() {
     } catch (e) {
       checks[`admin:${table}`] = `ERROR ${(e as Error).message}`;
     }
+  }
+  // Verifies that the LiveKit URL, key and secret belong to the same project.
+  try {
+    const host = (process.env.NEXT_PUBLIC_LIVEKIT_URL ?? "").trim().replace(/^wss:/, "https:");
+    const rooms = await new RoomServiceClient(
+      host,
+      process.env.LIVEKIT_API_KEY?.trim(),
+      process.env.LIVEKIT_API_SECRET?.trim(),
+    ).listRooms();
+    checks.livekit = `ok (${rooms.length} active rooms)`;
+  } catch (e) {
+    checks.livekit = `ERROR ${(e as Error).message}`;
   }
   return Response.json(checks);
 }

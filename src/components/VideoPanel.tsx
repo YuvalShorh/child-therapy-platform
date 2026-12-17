@@ -6,15 +6,17 @@ import {
   ParticipantTile,
   RoomAudioRenderer,
   TrackToggle,
+  useConnectionState,
   useTracks,
 } from "@livekit/components-react";
-import { Track } from "livekit-client";
+import { ConnectionState, Track } from "livekit-client";
 import { useEffect, useState } from "react";
 import type { Credential } from "@/lib/participant-types";
 
 export default function VideoPanel({ credential }: { credential: Credential }) {
   const [conn, setConn] = useState<{ token: string; url: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [deviceWarning, setDeviceWarning] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -45,8 +47,24 @@ export default function VideoPanel({ credential }: { credential: Credential }) {
       video
       data-lk-theme="default"
       className="video-panel flex h-full flex-col gap-2 bg-gray-900 p-2"
-      onMediaDeviceFailure={() => setError("אין גישה למצלמה או למיקרופון. צריך לאשר גישה בדפדפן.")}
+      onError={(e) => {
+        console.error("LiveKit error", e);
+        setError(`לא הצלחנו להתחבר לשיחת הווידאו (${e.message})`);
+      }}
+      onMediaDeviceFailure={(failure, kind) => {
+        console.error("media device failure", failure, kind);
+        setDeviceWarning(
+          "אין גישה למצלמה או למיקרופון. צריך לאשר גישה בדפדפן (סמל המנעול ליד הכתובת), " +
+            "ולוודא שהמצלמה לא תפוסה בחלון או בתוכנה אחרת.",
+        );
+      }}
     >
+      <ConnectionBanner />
+      {deviceWarning && (
+        <div className="rounded-lg bg-amber-100 p-2 text-center text-sm text-amber-900">
+          {deviceWarning}
+        </div>
+      )}
       <Tiles />
       <div className="flex justify-center gap-2" dir="ltr">
         <TrackToggle source={Track.Source.Microphone} showIcon>
@@ -80,4 +98,16 @@ function Tiles() {
       {me && <ParticipantTile trackRef={me} className="min-h-0 overflow-hidden rounded-xl" />}
     </div>
   );
+}
+
+function ConnectionBanner() {
+  const state = useConnectionState();
+  if (state === ConnectionState.Connected) return null;
+  const text =
+    state === ConnectionState.Connecting
+      ? "מתחברים לשיחה…"
+      : state === ConnectionState.Reconnecting || state === ConnectionState.SignalReconnecting
+        ? "החיבור נקטע, מתחברים מחדש…"
+        : "לא מחוברים לשיחה";
+  return <div className="rounded-lg bg-gray-700 p-2 text-center text-sm text-white">{text}</div>;
 }
