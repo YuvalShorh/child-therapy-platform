@@ -7,16 +7,16 @@ import {
   RoomAudioRenderer,
   TrackToggle,
   useConnectionState,
+  useRoomContext,
   useTracks,
 } from "@livekit/components-react";
 import { ConnectionState, Track } from "livekit-client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { Credential } from "@/lib/participant-types";
 
 export default function VideoPanel({ credential }: { credential: Credential }) {
   const [conn, setConn] = useState<{ token: string; url: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [deviceWarning, setDeviceWarning] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -43,28 +43,21 @@ export default function VideoPanel({ credential }: { credential: Credential }) {
     <LiveKitRoom
       serverUrl={conn.url}
       token={conn.token}
-      audio
-      video
+      // Join the room first, without devices. Camera and mic are turned on
+      // separately (MediaStarter), so a busy or blocked camera never stops
+      // you from seeing and hearing the other side.
+      audio={false}
+      video={false}
       data-lk-theme="default"
       className="video-panel flex h-full min-h-0 flex-col gap-2 bg-gray-900 p-2"
       onError={(e) => {
         console.error("LiveKit error", e);
         setError(`לא הצלחנו להתחבר לשיחת הווידאו (${e.message})`);
       }}
-      onMediaDeviceFailure={(failure, kind) => {
-        console.error("media device failure", failure, kind);
-        setDeviceWarning(
-          "אין גישה למצלמה או למיקרופון. צריך לאשר גישה בדפדפן (סמל המנעול ליד הכתובת), " +
-            "ולוודא שהמצלמה לא תפוסה בחלון או בתוכנה אחרת.",
-        );
-      }}
+      onMediaDeviceFailure={(failure, kind) => console.error("media device failure", failure, kind)}
     >
       <ConnectionBanner />
-      {deviceWarning && (
-        <div className="rounded-lg bg-amber-100 p-2 text-center text-sm text-amber-900">
-          {deviceWarning}
-        </div>
-      )}
+      <MediaStarter />
       <Tiles />
       <div className="flex justify-center gap-2" dir="ltr">
         <TrackToggle source={Track.Source.Microphone} showIcon>
@@ -110,4 +103,55 @@ function ConnectionBanner() {
         ? "החיבור נקטע, מתחברים מחדש…"
         : "לא מחוברים לשיחה";
   return <div className="rounded-lg bg-gray-700 p-2 text-center text-sm text-white">{text}</div>;
+}
+
+type DeviceProblem = { camera: boolean; mic: boolean };
+
+/** Turns on camera and mic once connected; shows a gentle note + retry if they fail. */
+function MediaStarter() {
+  const room = useRoomContext();
+  const state = useConnectionState();
+  const [problem, setProblem] = useState<DeviceProblem | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const start = useCallback(async () => {
+    setBusy(true);
+    const lp = room.localParticipant;
+    const [cam, mic] = await Promise.allSettled([
+      lp.setCameraEnabled(true),
+      lp.setMicrophoneEnabled(true),
+    ]);
+    for (const r of [cam, mic]) {
+      if (r.status === "rejected") console.error("device start failed", r.reason);
+    }
+    const p = { camera: cam.status === "rejected", mic: mic.status === "rejected" };
+    setProblem(p.camera || p.mic ? p : null);
+    setBusy(false);
+  }, [room]);
+
+  useEffect(() => {
+    // Turning devices on is an external side effect that reports back via
+    // state; it can't be expressed as derived render state.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (state === ConnectionState.Connected) void start();
+  }, [state, start]);
+
+  if (!problem) return null;
+  const what =
+    problem.camera && problem.mic ? "למצלמה ולמיקרופון" : problem.camera ? "למצלמה" : "למיקרופון";
+  return (
+    <div className="flex flex-wrap items-center justify-center gap-2 rounded-lg bg-amber-100 p-2 text-center text-sm text-amber-900">
+      <span>
+        אין גישה {what}, אבל אפשר לראות ולשמוע את הצד השני. אולי הם פתוחים בחלון או בתוכנה אחרת, או
+        שצריך לאשר גישה בדפדפן (סמל המנעול ליד הכתובת).
+      </span>
+      <button
+        onClick={() => void start()}
+        disabled={busy}
+        className="rounded-full bg-amber-600 px-3 py-1 font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+      >
+        לנסות שוב
+      </button>
+    </div>
+  );
 }
