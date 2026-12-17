@@ -94,7 +94,7 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
   const name = (p: PlayerId) => (p === me ? "את/ה" : names[p]);
 
   return (
-    <div className="flex h-full flex-col gap-4 rounded-2xl bg-white p-4 shadow-sm">
+    <div className="flex min-h-full flex-col gap-3 rounded-2xl bg-white p-3 shadow-sm">
       {/* Opponent + pile */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
@@ -116,7 +116,7 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
 
       {/* Turn banner */}
       <div
-        className={`rounded-xl px-4 py-3 text-center text-lg font-bold ${
+        className={`rounded-xl px-4 py-2 text-center text-lg font-bold ${
           view.status === "finished"
             ? "bg-purple-100 text-purple-800"
             : myTurn
@@ -212,13 +212,13 @@ function CardFace({ card }: { card: CardT }) {
   const cat = getCategory(card.categoryId);
   return (
     <div
-      className="flex h-28 w-20 flex-col items-center justify-between rounded-lg border-4 bg-white p-1 shadow"
+      className="flex h-24 w-[4.25rem] flex-col items-center justify-between rounded-lg border-[3px] bg-white p-1 shadow"
       style={{ borderColor: cat.color }}
     >
       <span className="text-[10px] leading-tight font-medium" style={{ color: cat.color }}>
         {cat.name}
       </span>
-      <span className="text-4xl">{card.emoji}</span>
+      <span className="text-3xl">{card.emoji}</span>
       <span className="text-xs font-semibold">{card.name}</span>
     </div>
   );

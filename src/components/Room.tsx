@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import type { PlayerId } from "@/lib/quartets/engine";
 import type { Credential } from "@/lib/participant-types";
 import QuartetsBoard from "./QuartetsBoard";
+import RoomLayout from "./RoomLayout";
 import VideoPanel from "./VideoPanel";
 
 type Props = {
@@ -20,13 +21,9 @@ export default function Room({ sessionId, joinToken, names }: Props) {
     [joinToken, sessionId],
   );
   return (
-    <main className="grid flex-1 gap-4 p-4 lg:h-dvh lg:grid-cols-[minmax(320px,2fr)_3fr]">
-      <section className="min-h-[60vh] lg:min-h-0">
-        <VideoPanel credential={credential} />
-      </section>
-      <section className="min-h-0 overflow-auto">
-        <QuartetsBoard credential={credential} sessionId={sessionId} names={names} />
-      </section>
-    </main>
+    <RoomLayout
+      video={<VideoPanel credential={credential} />}
+      game={<QuartetsBoard credential={credential} sessionId={sessionId} names={names} />}
+    />
   );
 }

@@ -46,7 +46,7 @@ export default function VideoPanel({ credential }: { credential: Credential }) {
       audio
       video
       data-lk-theme="default"
-      className="video-panel flex h-full flex-col gap-2 bg-gray-900 p-2"
+      className="video-panel flex h-full min-h-0 flex-col gap-2 bg-gray-900 p-2"
       onError={(e) => {
         console.error("LiveKit error", e);
         setError(`לא הצלחנו להתחבר לשיחת הווידאו (${e.message})`);
@@ -87,7 +87,7 @@ function Tiles() {
   const other = tracks.find((t) => !t.participant.isLocal);
   const me = tracks.find((t) => t.participant.isLocal);
   return (
-    <div className="grid min-h-0 flex-1 grid-rows-[2fr_1fr] gap-2">
+    <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,3fr)_minmax(0,2fr)] gap-2">
       {other ? (
         <ParticipantTile trackRef={other} className="min-h-0 overflow-hidden rounded-xl" />
       ) : (
