@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { type NextRequest, NextResponse } from "next/server";
+import { normalizeSupabaseUrl } from "@/lib/env";
 
 // Keeps the therapist's Supabase login fresh and sends signed-out visitors
 // of therapist-only pages to the login page. The child's join pages are not
@@ -7,9 +8,10 @@ import { type NextRequest, NextResponse } from "next/server";
 export async function proxy(request: NextRequest) {
   let response = NextResponse.next({ request });
 
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  if (!url || !anonKey) return response;
+  if (!rawUrl || !anonKey) return response;
+  const url = normalizeSupabaseUrl(rawUrl);
 
   const supabase = createServerClient(url, anonKey, {
     cookies: {

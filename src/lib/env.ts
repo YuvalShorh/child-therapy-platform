@@ -10,10 +10,17 @@ function required(name: string, value: string | undefined): string {
   return value;
 }
 
+/** Accepts common paste mistakes: trailing slash, "/rest/v1/", spaces. */
+export function normalizeSupabaseUrl(url: string): string {
+  return url.trim().replace(/\/+$/, "").replace(/\/rest\/v1$/, "");
+}
+
 // NEXT_PUBLIC_* must be referenced literally so Next.js can inline them.
 export const publicEnv = {
   supabaseUrl: () =>
-    required("NEXT_PUBLIC_SUPABASE_URL", process.env.NEXT_PUBLIC_SUPABASE_URL),
+    normalizeSupabaseUrl(
+      required("NEXT_PUBLIC_SUPABASE_URL", process.env.NEXT_PUBLIC_SUPABASE_URL),
+    ),
   supabaseAnonKey: () =>
     required(
       "NEXT_PUBLIC_SUPABASE_ANON_KEY",

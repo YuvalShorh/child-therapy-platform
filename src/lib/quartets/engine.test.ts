@@ -130,3 +130,12 @@ describe("viewFor", () => {
     expect(JSON.stringify(v)).not.toContain("farm:0");
   });
 });
+
+import { normalizeSupabaseUrl } from "@/lib/env";
+describe("normalizeSupabaseUrl", () => {
+  it("strips common paste mistakes", () => {
+    for (const u of ["https://a.supabase.co", "https://a.supabase.co/", " https://a.supabase.co/rest/v1/ "]) {
+      expect(normalizeSupabaseUrl(u)).toBe("https://a.supabase.co");
+    }
+  });
+});
