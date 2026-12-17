@@ -21,14 +21,17 @@ function isExpired(expiresAt: string) {
   return new Date(expiresAt).getTime() < Date.now();
 }
 
-export default async function Dashboard() {
+export default async function Dashboard({ searchParams }: PageProps<"/dashboard">) {
+  const { error: errorCode } = await searchParams;
   const supabase = await createUserClient();
-  const { data } = await supabase
+  const { data, error: listError } = await supabase
     .from("therapy_sessions")
     .select("id, child_nickname, join_token, created_at, expires_at")
     .order("created_at", { ascending: false })
     .limit(50);
+  if (listError) console.error("list sessions failed", listError);
   const sessions = (data ?? []) as SessionRow[];
+  const problem = typeof errorCode === "string" ? errorCode : listError?.code;
 
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-col gap-8 p-8">
@@ -38,6 +41,16 @@ export default async function Dashboard() {
           <button className="text-sm text-gray-500 underline">התנתקות</button>
         </form>
       </header>
+
+      {problem && (
+        <div className="rounded-xl bg-red-50 p-4 text-red-800">
+          {problem === "42501"
+            ? "למסד הנתונים חסרות הרשאות. צריך להריץ ב-Supabase את הקובץ supabase/migrations/0002_grants.sql."
+            : problem === "PGRST205" || problem === "42P01"
+              ? "הטבלאות לא קיימות במסד הנתונים. צריך להריץ ב-Supabase את supabase/migrations/0001_init.sql."
+              : `משהו השתבש ביצירת הפגישה (קוד: ${problem}).`}
+        </div>
+      )}
 
       <form
         action={createSession}

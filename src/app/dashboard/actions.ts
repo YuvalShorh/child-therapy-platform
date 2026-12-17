@@ -16,8 +16,12 @@ export async function createSession(formData: FormData) {
     child_nickname: nickname,
     join_token: newJoinToken(),
   });
-  if (error) throw error;
+  if (error) {
+    console.error("createSession failed", error);
+    redirect(`/dashboard?error=${encodeURIComponent(error.code || "unknown")}`);
+  }
   revalidatePath("/dashboard");
+  redirect("/dashboard");
 }
 
 export async function deleteSession(formData: FormData) {
