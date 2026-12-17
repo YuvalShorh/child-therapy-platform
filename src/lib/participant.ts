@@ -37,11 +37,12 @@ export async function resolveParticipant(cred: Credential): Promise<Participant 
   const admin = createAdminClient();
 
   if ("joinToken" in cred) {
-    const { data } = await admin
+    const { data, error } = await admin
       .from("therapy_sessions")
       .select("id, child_nickname, expires_at")
       .eq("join_token", cred.joinToken)
       .maybeSingle();
+    if (error) console.error("resolveParticipant(child) failed", error);
     if (!data || new Date(data.expires_at) < new Date()) return null;
     return {
       sessionId: data.id,
@@ -52,11 +53,12 @@ export async function resolveParticipant(cred: Credential): Promise<Participant 
 
   const therapistId = await currentTherapistId();
   if (!therapistId) return null;
-  const { data } = await admin
+  const { data, error } = await admin
     .from("therapy_sessions")
     .select("id, therapist_id")
     .eq("id", cred.sessionId)
     .maybeSingle();
+  if (error) console.error("resolveParticipant(therapist) failed", error);
   if (!data || data.therapist_id !== therapistId) return null;
   return { sessionId: data.id, role: "therapist", displayName: "מטפל/ת" };
 }
