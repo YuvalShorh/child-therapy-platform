@@ -10,13 +10,19 @@ import {
   useRoomContext,
   useTracks,
 } from "@livekit/components-react";
-import { ConnectionState, Track } from "livekit-client";
+import { ConnectionState, DisconnectReason, Track } from "livekit-client";
 import { useCallback, useEffect, useState } from "react";
 import type { Credential } from "@/lib/participant-types";
+
+const MAX_AUTO_RETRIES = 3;
 
 export default function VideoPanel({ credential }: { credential: Credential }) {
   const [conn, setConn] = useState<{ token: string; url: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Every attempt fetches a fresh token and mounts a brand-new room
+  // connection, so a broken connection can never get "stuck".
+  const [attempt, setAttempt] = useState(0);
+  const [autoRetries, setAutoRetries] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -30,17 +36,59 @@ export default function VideoPanel({ credential }: { credential: Credential }) {
         return r.json();
       })
       .then((d) => !cancelled && setConn({ token: d.token, url: d.url }))
-      .catch(() => !cancelled && setError("לא הצלחנו להתחבר לשיחת הווידאו"));
+      .catch((e) => !cancelled && fail(`(${(e as Error).message})`));
     return () => {
       cancelled = true;
     };
-  }, [credential]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [credential, attempt]);
 
-  if (error) return <div className="p-6 text-center text-red-600">{error}</div>;
-  if (!conn) return <div className="p-6 text-center text-gray-500">מתחברים לשיחה…</div>;
+  function retry() {
+    setError(null);
+    setConn(null);
+    setAttempt((a) => a + 1);
+  }
+
+  function fail(detail: string) {
+    console.error("video connection failed", detail);
+    if (autoRetries < MAX_AUTO_RETRIES) {
+      // Network blips are common (hotspots, phones). Try again quietly first.
+      setAutoRetries((n) => n + 1);
+      setConn(null);
+      setTimeout(() => setAttempt((a) => a + 1), 1500 * (autoRetries + 1));
+      return;
+    }
+    setError(`לא הצלחנו להתחבר לשיחת הווידאו ${detail}`);
+  }
+
+  if (error) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 rounded-2xl bg-gray-900 p-6 text-center text-white">
+        <span>{error}</span>
+        <span className="text-sm text-gray-300">כדאי לבדוק שהאינטרנט מחובר ולנסות שוב.</span>
+        <button
+          onClick={() => {
+            setAutoRetries(0);
+            retry();
+          }}
+          className="rounded-full bg-amber-600 px-5 py-2 font-semibold hover:bg-amber-700"
+        >
+          להתחבר שוב
+        </button>
+      </div>
+    );
+  }
+  if (!conn) {
+    return (
+      <div className="flex h-full items-center justify-center rounded-2xl bg-gray-900 p-6 text-center text-gray-300">
+        {autoRetries > 0 ? "מנסים להתחבר שוב…" : "מתחברים לשיחה…"}
+      </div>
+    );
+  }
 
   return (
     <LiveKitRoom
+      key={attempt}
       serverUrl={conn.url}
       token={conn.token}
       // Join the room first, without devices. Camera and mic are turned on
@@ -50,9 +98,13 @@ export default function VideoPanel({ credential }: { credential: Credential }) {
       video={false}
       data-lk-theme="default"
       className="video-panel flex h-full min-h-0 flex-col gap-2 bg-gray-900 p-2"
-      onError={(e) => {
-        console.error("LiveKit error", e);
-        setError(`לא הצלחנו להתחבר לשיחת הווידאו (${e.message})`);
+      onConnected={() => setAutoRetries(0)}
+      onError={(e) => fail(`(${e.message})`)}
+      onDisconnected={(reason) => {
+        // Dropped for good (LiveKit already tried to resume): start over
+        // with a fresh connection instead of leaving a dead room on screen.
+        console.warn("disconnected", reason);
+        if (reason !== DisconnectReason.CLIENT_INITIATED) fail(`(disconnected: ${reason})`);
       }}
       onMediaDeviceFailure={(failure, kind) => console.error("media device failure", failure, kind)}
     >
@@ -77,7 +129,12 @@ function Tiles() {
     onlySubscribed: false,
   });
   // The other person on top (large), myself below (small).
-  const other = tracks.find((t) => !t.participant.isLocal);
+  // If a dropped connection is still lingering, prefer the remote person
+  // whose camera is on, else the one who joined last.
+  const remotes = tracks.filter((t) => !t.participant.isLocal);
+  const other =
+    [...remotes].reverse().find((t) => t.publication && !t.publication.isMuted) ??
+    remotes[remotes.length - 1];
   const me = tracks.find((t) => t.participant.isLocal);
   return (
     <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,3fr)_minmax(0,2fr)] gap-2">
