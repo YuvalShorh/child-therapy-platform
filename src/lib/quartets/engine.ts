@@ -1,17 +1,19 @@
-// Pure, deterministic quartets (רביעיות) game engine for two players.
+// Quartets (רביעיות) as a "real card table" for two players.
 //
-// Classic rules:
-// - On your turn you ask the other player for a specific card from a
-//   category you already hold at least one card of.
-// - If they have it, they hand it over and you ask again.
-// - If not, you draw a card from the pile. If you drew the very card you
-//   asked for, you go again; otherwise the turn passes.
-// - Whenever someone holds all 4 cards of a category, the quartet is laid down.
-// - A player whose hand runs out draws from the pile (if any).
-// - The game ends when every quartet has been laid down. Most quartets wins.
+// The computer is NOT the referee. Like cards on a real table, it only moves
+// cards when a player does something with their own hands:
+// - The player whose turn it is asks OUT LOUD ("יש לך פרה מחיות משק?").
+//   Optionally they can also show the request on screen (for young kids).
+// - The other player decides: picks a card from their own hand and hands it
+//   over, or says "אין לי, קח/י מהקופה".
+// - The asker clicks the pile to draw a card.
+// - A player lays down a completed quartet by clicking it.
+// - The asker ends the turn by clicking "סיימתי".
+// Nobody checks whether "אין לי" was true; that is part of the therapy.
 //
 // The server holds the full state; clients only ever receive a PlayerView,
-// so the child can't see the therapist's hand and vice versa.
+// so each side sees only its own hand (unless the therapist turns on
+// "show the child's cards").
 
 import { CATEGORIES, categoryOf } from "./cards";
 
@@ -23,24 +25,42 @@ export function opponentOf(p: PlayerId): PlayerId {
 }
 
 export type LogEntry =
-  | { kind: "ask"; by: PlayerId; cardId: string; got: boolean }
-  | { kind: "draw"; by: PlayerId; luckyDraw: boolean } // luckyDraw: drew the asked card
+  | { kind: "request"; by: PlayerId; cardId: string } // shown on screen
+  | { kind: "give"; by: PlayerId; cardId: string } // by = the giver
+  | { kind: "no"; by: PlayerId } // "אין לי, קח/י מהקופה"
+  | { kind: "draw"; by: PlayerId; cardId?: string } // cardId hidden from the other side
   | { kind: "quartet"; by: PlayerId; categoryId: string }
   | { kind: "turn"; to: PlayerId }
   | { kind: "finished"; winner: PlayerId | "tie" };
 
 export type GameState = {
+  mode: "table";
   categoryIds: string[];
   deck: string[];
   hands: Record<PlayerId, string[]>;
   quartets: Record<PlayerId, string[]>;
   turn: PlayerId;
+  /** The card the asker showed on screen this turn, if they used that option. */
+  request: string | null;
+  /** Answer from the other side this turn ("no" = take from the pile). */
+  answer: "gave" | "no" | null;
+  /** Therapist option: see the child's cards. */
+  showChildHand: boolean;
   status: "playing" | "finished";
   winner: PlayerId | "tie" | null;
+  /** Grows by one on every action; lets clients animate "new" things. */
+  seq: number;
   log: LogEntry[];
 };
 
-export type GameAction = { type: "ask"; cardId: string };
+export type GameAction =
+  | { type: "request"; cardId: string | null }
+  | { type: "give"; cardId: string }
+  | { type: "no" }
+  | { type: "draw" }
+  | { type: "layDown"; categoryId: string }
+  | { type: "endTurn" }
+  | { type: "showChildHand"; value: boolean };
 
 export type GameOptions = {
   /** How many categories to play with (2..8). Fewer = shorter game. */
@@ -61,8 +81,10 @@ export class GameError extends Error {
       | "not_your_turn"
       | "game_over"
       | "unknown_card"
-      | "category_not_held"
-      | "already_have_card",
+      | "not_in_hand"
+      | "deck_empty"
+      | "not_a_quartet"
+      | "therapist_only",
   ) {
     super(code);
   }
@@ -77,12 +99,9 @@ function shuffle<T>(items: T[], random: () => number): T[] {
   return a;
 }
 
-export function newGame(opts: GameOptions = {}): GameState {
+export function newGame(opts: GameOptions = {}, prev?: GameState): GameState {
   const random = opts.random ?? Math.random;
-  const categoryCount = Math.min(
-    CATEGORIES.length,
-    Math.max(2, opts.categoryCount ?? 6),
-  );
+  const categoryCount = Math.min(CATEGORIES.length, Math.max(2, opts.categoryCount ?? 6));
   const handSize = opts.handSize ?? 5;
   const categories = shuffle(CATEGORIES, random).slice(0, categoryCount);
   const deck = shuffle(
@@ -91,7 +110,8 @@ export function newGame(opts: GameOptions = {}): GameState {
   );
   const dealt = Math.min(handSize, Math.floor(deck.length / 2));
 
-  let state: GameState = {
+  return {
+    mode: "table",
     categoryIds: categories.map((c) => c.id),
     deck: deck.slice(dealt * 2),
     hands: {
@@ -100,80 +120,105 @@ export function newGame(opts: GameOptions = {}): GameState {
     },
     quartets: { therapist: [], child: [] },
     turn: opts.firstPlayer ?? "child",
+    request: null,
+    answer: null,
+    showChildHand: prev?.showChildHand ?? false,
     status: "playing",
     winner: null,
+    seq: (prev?.seq ?? 0) + 1,
     log: [],
   };
-  // A lucky deal can already contain a full quartet.
-  for (const p of PLAYERS) state = collectQuartets(state, p);
-  return settle(state);
 }
 
-export function applyAction(
-  state: GameState,
-  player: PlayerId,
-  action: GameAction,
-): GameState {
-  if (state.status !== "playing") throw new GameError("game_over");
-  if (state.turn !== player) throw new GameError("not_your_turn");
+/** Games saved by the old (automatic) version are replaced by a fresh deal. */
+export function upgradeState(state: unknown): GameState {
+  const s = state as Partial<GameState> | null;
+  if (s && s.mode === "table") return s as GameState;
+  return newGame();
+}
 
-  const { cardId } = action;
-  let categoryId: string;
-  try {
-    categoryId = categoryOf(cardId);
-  } catch {
-    throw new GameError("unknown_card");
+export function applyAction(state: GameState, player: PlayerId, action: GameAction): GameState {
+  if (action.type === "showChildHand") {
+    if (player !== "therapist") throw new GameError("therapist_only");
+    return { ...state, showChildHand: action.value, seq: state.seq + 1 };
   }
-  if (!state.categoryIds.includes(categoryId)) {
-    throw new GameError("unknown_card");
-  }
-  const myHand = state.hands[player];
-  if (myHand.includes(cardId)) throw new GameError("already_have_card");
-  if (!myHand.some((c) => categoryOf(c) === categoryId)) {
-    throw new GameError("category_not_held");
-  }
+  if (state.status !== "playing") throw new GameError("game_over");
 
   const other = opponentOf(player);
-  const otherHand = state.hands[other];
-  let next: GameState;
+  const myTurn = state.turn === player;
+  const myHand = state.hands[player];
+  let next: GameState = { ...state, seq: state.seq + 1 };
 
-  if (otherHand.includes(cardId)) {
-    next = {
-      ...state,
-      hands: {
+  switch (action.type) {
+    case "request": {
+      // The asker shows (or clears) on screen what they asked for out loud.
+      if (!myTurn) throw new GameError("not_your_turn");
+      if (action.cardId !== null) assertCardInGame(state, action.cardId);
+      next.request = action.cardId;
+      next.answer = null;
+      if (action.cardId) next.log = pushLog(next.log, { kind: "request", by: player, cardId: action.cardId });
+      break;
+    }
+    case "give": {
+      // The player who was asked hands one of their own cards to the asker.
+      if (myTurn) throw new GameError("not_your_turn");
+      if (!myHand.includes(action.cardId)) throw new GameError("not_in_hand");
+      next.hands = {
         ...state.hands,
-        [player]: [...myHand, cardId],
-        [other]: otherHand.filter((c) => c !== cardId),
-      } as Record<PlayerId, string[]>,
-      log: pushLog(state.log, { kind: "ask", by: player, cardId, got: true }),
-    };
-    next = collectQuartets(next, player);
-    // Asker keeps the turn.
-  } else {
-    next = {
-      ...state,
-      log: pushLog(state.log, { kind: "ask", by: player, cardId, got: false }),
-    };
-    if (next.deck.length > 0) {
-      const [drawn, ...rest] = next.deck;
-      const lucky = drawn === cardId;
-      next = {
-        ...next,
-        deck: rest,
-        hands: { ...next.hands, [player]: [...next.hands[player], drawn] } as Record<
-          PlayerId,
-          string[]
-        >,
-        log: pushLog(next.log, { kind: "draw", by: player, luckyDraw: lucky }),
-      };
-      next = collectQuartets(next, player);
-      if (!lucky) next = passTurn(next);
-    } else {
-      next = passTurn(next);
+        [player]: myHand.filter((c) => c !== action.cardId),
+        [other]: [...state.hands[other], action.cardId],
+      } as Record<PlayerId, string[]>;
+      next.answer = "gave";
+      next.request = null;
+      next.log = pushLog(next.log, { kind: "give", by: player, cardId: action.cardId });
+      break;
+    }
+    case "no": {
+      if (myTurn) throw new GameError("not_your_turn");
+      next.answer = "no";
+      next.log = pushLog(next.log, { kind: "no", by: player });
+      break;
+    }
+    case "draw": {
+      // The asker draws; anyone whose hand is empty may also draw.
+      if (!myTurn && myHand.length > 0) throw new GameError("not_your_turn");
+      if (state.deck.length === 0) throw new GameError("deck_empty");
+      const [drawn, ...rest] = state.deck;
+      next.deck = rest;
+      next.hands = { ...state.hands, [player]: [...myHand, drawn] } as Record<PlayerId, string[]>;
+      if (myTurn) next.answer = null;
+      next.log = pushLog(next.log, { kind: "draw", by: player, cardId: drawn });
+      break;
+    }
+    case "layDown": {
+      // You can only put down a quartet you really hold, like showing 4 cards.
+      const cards = myHand.filter((c) => categoryOf(c) === action.categoryId);
+      if (cards.length !== 4) throw new GameError("not_a_quartet");
+      next.hands = {
+        ...state.hands,
+        [player]: myHand.filter((c) => categoryOf(c) !== action.categoryId),
+      } as Record<PlayerId, string[]>;
+      next.quartets = {
+        ...state.quartets,
+        [player]: [...state.quartets[player], action.categoryId],
+      } as Record<PlayerId, string[]>;
+      next.log = pushLog(next.log, { kind: "quartet", by: player, categoryId: action.categoryId });
+      next = finishIfDone(next);
+      break;
+    }
+    case "endTurn": {
+      // The asker says "done"; the therapist may also move the turn on
+      // (e.g. to help a stuck child).
+      if (!myTurn && player !== "therapist") throw new GameError("not_your_turn");
+      const to = opponentOf(state.turn);
+      next.turn = to;
+      next.request = null;
+      next.answer = null;
+      next.log = pushLog(next.log, { kind: "turn", to });
+      break;
     }
   }
-
-  return settle(next);
+  return next;
 }
 
 /** What one player is allowed to see. */
@@ -181,39 +226,62 @@ export type PlayerView = {
   me: PlayerId;
   myHand: string[];
   opponentCardCount: number;
+  /** Only for the therapist, and only when "show the child's cards" is on. */
+  opponentHand: string[] | null;
   deckCount: number;
   categoryIds: string[];
   quartets: Record<PlayerId, string[]>;
   turn: PlayerId;
+  request: string | null;
+  answer: GameState["answer"];
+  showChildHand: boolean;
   status: GameState["status"];
   winner: GameState["winner"];
+  seq: number;
   log: LogEntry[];
 };
 
 export function viewFor(state: GameState, me: PlayerId): PlayerView {
+  const other = opponentOf(me);
   return {
     me,
     myHand: sortHand(state.hands[me]),
-    opponentCardCount: state.hands[opponentOf(me)].length,
+    opponentCardCount: state.hands[other].length,
+    opponentHand: me === "therapist" && state.showChildHand ? sortHand(state.hands[other]) : null,
     deckCount: state.deck.length,
     categoryIds: state.categoryIds,
     quartets: state.quartets,
     turn: state.turn,
+    request: state.request,
+    answer: state.answer,
+    showChildHand: state.showChildHand,
     status: state.status,
     winner: state.winner,
-    log: state.log,
+    seq: state.seq,
+    // You see which card you drew, never which card the other side drew.
+    log: state.log.map((e) =>
+      e.kind === "draw" && e.by !== me ? { kind: "draw", by: e.by } : e,
+    ),
   };
 }
 
-/** Cards the player may legally ask for right now. */
-export function askableCards(view: PlayerView): string[] {
-  const heldCats = new Set(view.myHand.map(categoryOf));
-  return CATEGORIES.filter((c) => heldCats.has(c.id)).flatMap((c) =>
-    c.cards.map((card) => card.id).filter((id) => !view.myHand.includes(id)),
-  );
+/** Categories still in play (not yet laid down by anyone). */
+export function openCategories(view: Pick<PlayerView, "categoryIds" | "quartets">): string[] {
+  const done = new Set([...view.quartets.therapist, ...view.quartets.child]);
+  return view.categoryIds.filter((c) => !done.has(c));
 }
 
 // ---------------------------------------------------------------------------
+
+function assertCardInGame(state: GameState, cardId: string) {
+  let cat: string;
+  try {
+    cat = categoryOf(cardId);
+  } catch {
+    throw new GameError("unknown_card");
+  }
+  if (!state.categoryIds.includes(cat)) throw new GameError("unknown_card");
+}
 
 function sortHand(hand: string[]): string[] {
   return [...hand].sort();
@@ -223,74 +291,17 @@ function pushLog(log: LogEntry[], entry: LogEntry): LogEntry[] {
   return [...log, entry].slice(-MAX_LOG);
 }
 
-function passTurn(state: GameState): GameState {
-  const to = opponentOf(state.turn);
-  return { ...state, turn: to, log: pushLog(state.log, { kind: "turn", to }) };
-}
-
-function collectQuartets(state: GameState, player: PlayerId): GameState {
-  let next = state;
-  const counts = new Map<string, number>();
-  for (const c of next.hands[player]) {
-    const cat = categoryOf(c);
-    counts.set(cat, (counts.get(cat) ?? 0) + 1);
-  }
-  for (const [cat, n] of counts) {
-    if (n === 4) {
-      next = {
-        ...next,
-        hands: {
-          ...next.hands,
-          [player]: next.hands[player].filter((c) => categoryOf(c) !== cat),
-        } as Record<PlayerId, string[]>,
-        quartets: {
-          ...next.quartets,
-          [player]: [...next.quartets[player], cat],
-        } as Record<PlayerId, string[]>,
-        log: pushLog(next.log, { kind: "quartet", by: player, categoryId: cat }),
-      };
-    }
-  }
-  return next;
-}
-
-/**
- * Restore invariants after any move: refill empty hands from the pile,
- * skip a player who can't play, and detect the end of the game.
- */
-function settle(state: GameState): GameState {
-  let next = state;
-  for (let guard = 0; guard < 10; guard++) {
-    const total = next.quartets.therapist.length + next.quartets.child.length;
-    if (total === next.categoryIds.length) {
-      const t = next.quartets.therapist.length;
-      const c = next.quartets.child.length;
-      const winner: PlayerId | "tie" = t === c ? "tie" : t > c ? "therapist" : "child";
-      return {
-        ...next,
-        status: "finished",
-        winner,
-        log: pushLog(next.log, { kind: "finished", winner }),
-      };
-    }
-
-    let changed = false;
-    for (const p of PLAYERS) {
-      if (next.hands[p].length === 0 && next.deck.length > 0) {
-        const [drawn, ...rest] = next.deck;
-        next = {
-          ...next,
-          deck: rest,
-          hands: { ...next.hands, [p]: [drawn] } as Record<PlayerId, string[]>,
-        };
-        changed = true;
-      }
-    }
-    if (next.hands[next.turn].length === 0) {
-      next = passTurn(next);
-      changed = true;
-    }
-    if (!changed) return next;
-  }
-  return next;
+function finishIfDone(state: GameState): GameState {
+  const t = state.quartets.therapist.length;
+  const c = state.quartets.child.length;
+  if (t + c < state.categoryIds.length) return state;
+  const winner: PlayerId | "tie" = t === c ? "tie" : t > c ? "therapist" : "child";
+  return {
+    ...state,
+    status: "finished",
+    winner,
+    request: null,
+    answer: null,
+    log: pushLog(state.log, { kind: "finished", winner }),
+  };
 }
