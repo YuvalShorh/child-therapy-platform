@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { AccessToken } from "livekit-server-sdk";
 import { publicEnv, serverEnv } from "@/lib/env";
 import { parseCredential, resolveParticipant } from "@/lib/participant";
@@ -13,7 +14,10 @@ export async function POST(request: Request) {
   if (!participant) return Response.json({ error: "forbidden" }, { status: 403 });
 
   const at = new AccessToken(serverEnv.livekitApiKey(), serverEnv.livekitApiSecret(), {
-    identity: participant.role,
+    // A fresh identity on every join: if a dropped connection is still
+    // lingering in the room, the rejoin doesn't collide with it.
+    identity: `${participant.role}-${randomUUID().slice(0, 8)}`,
+    attributes: { role: participant.role },
     name: participant.displayName,
     ttl: "3h",
   });
