@@ -168,8 +168,8 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
           aria-label="לשלוף קלף מהקופה"
         >
           {view.deckCount > 0 ? <CardBack /> : <div className="h-28 w-20 rounded-md border-2 border-dashed border-gray-300" />}
-          <span className="text-xs text-gray-600">
-            קופה ({view.deckCount}){canDraw ? " · לחץ/י לשלוף" : ""}
+          <span className={deckGlows ? "text-sm font-bold text-amber-700" : "text-xs text-gray-600"}>
+            {deckGlows ? "👆 לחץ/י כאן לשלוף" : `קופה (${view.deckCount})${canDraw ? " · לחץ/י לשלוף" : ""}`}
           </span>
         </button>
 
@@ -293,12 +293,23 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
         </div>
         {beingAsked && (
           <div className="text-center text-sm text-gray-600">
-            {selectedCard ? "" : "יש לך את מה שביקשו? לחץ/י על הקלף כדי למסור אותו"}
+            {selectedCard ? null : <>יש לך את הקלף שביקשו? לחץ/י עליו ואז על &quot;להעביר&quot;</>}
           </div>
         )}
-        <div className="flex flex-wrap justify-center gap-3">
-          {[...handByCat.entries()].map(([catId, cards]) => (
-            <div key={catId} className="flex flex-col items-center gap-1">
+        {/* Each quartet group sits in its own coloured tray: cards of the
+            same group close together, a clear gap between groups. */}
+        <div className="flex flex-wrap items-start justify-center gap-x-5 gap-y-3">
+          {[...handByCat.entries()].map(([catId, cards]) => {
+            const cat = getCategory(catId);
+            return (
+            <div
+              key={catId}
+              className="flex flex-col items-center gap-1 rounded-2xl border-2 p-1.5"
+              style={{ borderColor: cat.color, backgroundColor: `${cat.color}14` }}
+            >
+              <div className="text-xs font-bold lg:text-sm" style={{ color: cat.color }}>
+                {cat.name} · {cards.length} מתוך 4
+              </div>
               <div className="flex gap-1">
                 {cards.map((c) => {
                   const selected = selectedCard === c.id;
@@ -328,7 +339,8 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
                 </button>
               )}
             </div>
-          ))}
+            );
+          })}
           {view.myHand.length === 0 && playing && (
             <span className="text-gray-500">
               אין לך קלפים כרגע{view.deckCount > 0 ? " · אפשר לשלוף מהקופה" : ""}
@@ -342,7 +354,7 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
             onClick={() => act({ type: "give", cardId: selectedCard })}
             className="self-center rounded-full bg-green-600 px-6 py-2 text-lg font-bold text-white shadow hover:bg-green-700"
           >
-            למסור את {getCard(selectedCard).name} {getCard(selectedCard).emoji} ל{names[other]} ✋
+            להעביר את {getCard(selectedCard).name} {getCard(selectedCard).emoji} ל{names[other]} ✋
           </button>
         )}
       </div>
@@ -495,15 +507,15 @@ function CardFace({ card, tiny }: { card: CardT; tiny?: boolean }) {
   // quartet listed underneath so you know what else to ask for.
   return (
     <div
-      className="flex h-32 w-[5.5rem] flex-col items-center rounded-lg border-[3px] bg-white p-1 shadow"
+      className="flex h-32 w-[5.5rem] flex-col items-center rounded-lg border-[3px] bg-white p-1 shadow lg:h-40 lg:w-28 2xl:h-48 2xl:w-32"
       style={{ borderColor: cat.color }}
     >
       <span className="text-[10px] leading-tight font-bold" style={{ color: cat.color }}>
         {cat.name}
       </span>
-      <span className="text-3xl leading-tight">{card.emoji}</span>
-      <span className="text-xs leading-tight font-bold">{card.name}</span>
-      <ul className="mt-auto w-full border-t pt-0.5 text-[10px] leading-[1.2]" style={{ borderColor: cat.color }}>
+      <span className="text-3xl leading-tight lg:text-4xl 2xl:text-5xl">{card.emoji}</span>
+      <span className="text-xs leading-tight font-bold lg:text-sm 2xl:text-base">{card.name}</span>
+      <ul className="mt-auto w-full border-t pt-0.5 text-[10px] leading-[1.2] lg:text-[11px] 2xl:text-xs" style={{ borderColor: cat.color }}>
         {cat.cards.map((c) => (
           <li
             key={c.id}
