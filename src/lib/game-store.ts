@@ -1,5 +1,5 @@
 import "server-only";
-import { type GameState, newGame } from "@/lib/quartets/engine";
+import { type GameState, newGame, upgradeState } from "@/lib/quartets/engine";
 import { createAdminClient } from "@/lib/supabase/server";
 
 export function channelName(sessionId: string) {
@@ -16,7 +16,7 @@ async function load(sessionId: string): Promise<Row> {
     .eq("session_id", sessionId)
     .maybeSingle();
   if (error) throw error;
-  if (data) return data as Row;
+  if (data) return { state: upgradeState(data.state), version: data.version as number };
 
   const state = newGame();
   const { error: insertError } = await admin
