@@ -3,6 +3,7 @@ import { categoryOf } from "./cards";
 import {
   type GameState,
   applyAction,
+  checkChildHas,
   newGame,
   upgradeState,
   viewFor,
@@ -44,6 +45,7 @@ function base(): GameState {
     request: null,
     answer: null,
     showChildHand: false,
+    detectLies: false,
     status: "playing",
     winner: null,
     seq: 1,
@@ -74,7 +76,10 @@ describe("newGame", () => {
   it("replaces games saved by the old automatic version", () => {
     expect(upgradeState({ deck: [], hands: {} }).mode).toBe("table");
     const b = base();
-    expect(upgradeState(b)).toBe(b);
+    expect(upgradeState(b)).toEqual(b);
+    const { detectLies: _, ...older } = b;
+    void _;
+    expect(upgradeState(older).detectLies).toBe(false);
   });
 });
 
@@ -96,20 +101,27 @@ describe("table actions", () => {
     expect(s.hands.therapist).toContain("farm:0");
   });
 
-  it("drawing is a click by the asker; the turn passes only on 'done'", () => {
-    let s = applyAction(base(), "child", { type: "draw" });
+  it("drawing is a click by the asker, and then the turn passes by itself", () => {
+    expect(() => applyAction(base(), "therapist", { type: "draw" })).toThrow("not_your_turn");
+    let s = applyAction(base(), "child", { type: "request", cardId: "farm:0" });
+    s = applyAction(s, "therapist", { type: "no" });
+    s = applyAction(s, "child", { type: "draw" });
     expect(s.hands.child).toContain("sea:3");
     expect(s.deck).toEqual(["farm:3"]);
-    expect(s.turn).toBe("child");
-    expect(() => applyAction(s, "therapist", { type: "draw" })).toThrow("not_your_turn");
-    s = applyAction(s, "child", { type: "endTurn" });
     expect(s.turn).toBe("therapist");
     expect(s.request).toBeNull();
+    expect(s.answer).toBeNull();
+  });
+
+  it("the asker can also end the turn without drawing", () => {
+    const s = applyAction(base(), "child", { type: "endTurn" });
+    expect(s.turn).toBe("therapist");
   });
 
   it("a player with an empty hand may draw even out of turn", () => {
     const s = applyAction({ ...base(), hands: { ...base().hands, therapist: [] } }, "therapist", { type: "draw" });
     expect(s.hands.therapist).toEqual(["sea:3"]);
+    expect(s.turn).toBe("child"); // not their turn, so nothing passes
   });
 
   it("quartets are laid down only by hand, and only real ones", () => {
@@ -168,13 +180,42 @@ describe("table actions", () => {
         if (match) s = applyAction(s, asked, { type: "give", cardId: match });
         else {
           s = applyAction(s, asked, { type: "no" });
-          if (s.deck.length) s = applyAction(s, asker, { type: "draw" });
-          s = applyAction(s, asker, { type: "endTurn" });
+          s = applyAction(s, asker, s.deck.length ? { type: "draw" } : { type: "endTurn" });
         }
         expect(allCards(s)).toHaveLength(total);
       }
       expect(s.status).toBe("finished");
     }
+  });
+});
+
+describe("detect lies (therapist option)", () => {
+  const childSaysNo = (s: GameState) => {
+    s = { ...s, turn: "therapist" };
+    s = applyAction(s, "therapist", { type: "request", cardId: "farm:1" });
+    return applyAction(s, "child", { type: "no" });
+  };
+
+  it("is off by default: nobody is told anything", () => {
+    const s = childSaysNo(base());
+    expect(viewFor(s, "therapist").lieCheck).toBeNull();
+    expect(() => checkChildHas(s, "therapist", "farm:1")).toThrow("therapist_only");
+  });
+
+  it("tells only the therapist when the child said 'no' but has the card", () => {
+    let s = applyAction(base(), "therapist", { type: "detectLies", value: true });
+    s = childSaysNo(s);
+    expect(viewFor(s, "therapist").lieCheck).toEqual({ cardId: "farm:1", has: true });
+    expect(viewFor(s, "child").lieCheck).toBeNull();
+    expect(checkChildHas(s, "therapist", "farm:1")).toBe(true);
+    expect(checkChildHas(s, "therapist", "farm:0")).toBe(false);
+    expect(() => checkChildHas(s, "child", "farm:0")).toThrow("therapist_only");
+    expect(() => applyAction(s, "child", { type: "detectLies", value: false })).toThrow("therapist_only");
+  });
+
+  it("survives a new deal", () => {
+    const s = applyAction(base(), "therapist", { type: "detectLies", value: true });
+    expect(newGame({}, s).detectLies).toBe(true);
   });
 });
 
