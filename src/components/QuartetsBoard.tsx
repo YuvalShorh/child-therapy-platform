@@ -36,7 +36,11 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedCard, setSelectedCard] = useState<string | null>(null); // card I'm about to give
-  const [picker, setPicker] = useState(false); // "show what I ask" picker open
+  // Card picker: "show" = show on screen what I asked; "check" = therapist
+  // quietly checks whether the child really doesn't have it.
+  const [picker, setPicker] = useState<null | "show" | "check">(null);
+  const [checkResult, setCheckResult] = useState<{ cardId: string; has: boolean } | null>(null);
+  const [checkSeq, setCheckSeq] = useState(0);
   const [pickerCat, setPickerCat] = useState<string | null>(null);
 
   const call = useCallback(
@@ -82,7 +86,7 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
     try {
       setView(await call(body));
       setSelectedCard(null);
-      setPicker(false);
+      setPicker(null);
       setPickerCat(null);
     } catch (e) {
       setError(ERRORS[(e as Error).message] ?? "משהו השתבש, אפשר לנסות שוב");
@@ -91,6 +95,27 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
     }
   }
   const act = (action: GameAction) => send({ op: "act", action });
+
+  async function check(cardId: string) {
+    setBusy(true);
+    try {
+      const r = await fetch("/api/game", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...credential, op: "check", cardId }),
+      });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error);
+      setCheckResult({ cardId, has: Boolean(data.has) });
+      setCheckSeq(view?.seq ?? 0);
+      setPicker(null);
+      setPickerCat(null);
+    } catch {
+      setError("הבדיקה לא הצליחה");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   if (!view) {
     return <div className="p-6 text-center text-gray-500">{error ?? "טוענים את המשחק…"}</div>;
@@ -105,6 +130,9 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
   const canDraw = playing && view.deckCount > 0 && (myTurn || view.myHand.length === 0);
   const deckGlows = canDraw && (view.answer === "no" || view.myHand.length === 0);
   const fresh = freshCardForMe(view.log, me);
+  // Therapist, "detect lies" on, the child just said "אין לי".
+  const childSaidNo = me === "therapist" && view.detectLies && myTurn && view.answer === "no";
+  const lie = view.lieCheck ?? (childSaidNo && checkResult && checkSeq === view.seq ? checkResult : null);
 
   return (
     <div className="flex min-h-full flex-col gap-2 rounded-2xl bg-white p-3 shadow-sm">
@@ -154,7 +182,7 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => setPicker((p) => !p)}
+                onClick={() => setPicker((p) => (p === "show" ? null : "show"))}
                 className="rounded-full border border-sky-500 px-3 py-1.5 text-sm text-sky-700 hover:bg-sky-50"
               >
                 📝 להראות על המסך מה ביקשתי
@@ -167,6 +195,30 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
               >
                 סיימתי, התור של {names[other]} ⬅️
               </button>
+            </div>
+          )}
+
+          {/* Therapist only: was the child's "אין לי" true? */}
+          {childSaidNo && (
+            <div className="self-center rounded-xl border border-dashed border-purple-400 bg-white px-3 py-1 text-sm">
+              {lie ? (
+                lie.has ? (
+                  <span className="font-bold text-purple-800">
+                    🤫 רק את/ה רואה: ל{names[other]} יש את {getCard(lie.cardId).name} {getCard(lie.cardId).emoji}
+                  </span>
+                ) : (
+                  <span className="text-purple-800">✔️ נכון, אין ל{names[other]} {getCard(lie.cardId).name}</span>
+                )
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setPicker((p) => (p === "check" ? null : "check"))}
+                  className="text-purple-800 underline"
+                >
+                  🤫 לבדוק בשקט אם באמת אין ל{names[other]}
+                </button>
+              )}
             </div>
           )}
 
@@ -186,9 +238,17 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
         </div>
       </div>
 
-      {/* Picker: show on screen which card I asked for (helps young kids) */}
+      {/* Picker: show on screen which card I asked for (helps young kids),
+          or (therapist) quietly check what the child holds */}
       {myTurn && picker && (
-        <div className="rounded-xl border-2 border-dashed border-sky-400 p-2">
+        <div
+          className={`rounded-xl border-2 border-dashed p-2 ${picker === "check" ? "border-purple-400" : "border-sky-400"}`}
+        >
+          {picker === "check" && (
+            <div className="mb-1 text-center text-sm text-purple-800">
+              איזה קלף ביקשת? (רק את/ה רואה את הבדיקה)
+            </div>
+          )}
           <div className="mb-1 flex flex-wrap justify-center gap-1">
             {openCategories(view).map((catId) => {
               const cat = getCategory(catId);
@@ -212,7 +272,7 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
                   key={c.id}
                   type="button"
                   disabled={busy}
-                  onClick={() => act({ type: "request", cardId: c.id })}
+                  onClick={() => (picker === "check" ? check(c.id) : act({ type: "request", cardId: c.id }))}
                   className="transition hover:-translate-y-1"
                 >
                   <CardFace card={c} />
@@ -300,6 +360,15 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
               />
               לראות את הקלפים של {names.child}
             </label>
+            <label className="flex cursor-pointer items-center gap-1 text-gray-600">
+              <input
+                type="checkbox"
+                checked={view.detectLies}
+                disabled={busy}
+                onChange={(e) => act({ type: "detectLies", value: e.target.checked })}
+              />
+              לגלות אם {names.child} אומר/ת &quot;אין לי&quot; כשיש
+            </label>
             {beingAsked && (
               <button
                 type="button"
@@ -341,7 +410,7 @@ function Status({ view, names, me }: { view: PlayerView; names: Record<PlayerId,
     tone = "text-green-800";
     headline =
       view.answer === "no"
-        ? `${names[other]} אמר/ה: אין לי! לחץ/י על הקופה כדי לשלוף 👈`
+        ? `${names[other]} אמר/ה: אין לי! לחץ/י על הקופה כדי לשלוף, ואז התור עובר 👈`
         : view.answer === "gave"
           ? `קיבלת קלף! ✋ אפשר לשאול שוב`
           : `התור שלך! שאל/י בקול: "יש לך...?" 🗣️`;
@@ -370,7 +439,7 @@ function Status({ view, names, me }: { view: PlayerView; names: Record<PlayerId,
 
 /** The card that just arrived in my hand (handed to me or drawn by me). */
 function freshCardForMe(log: LogEntry[], me: PlayerId): string | null {
-  const e = log[log.length - 1];
+  const e = [...log].reverse().find((x) => x.kind !== "turn");
   if (!e) return null;
   if (e.kind === "give" && e.by !== me) return e.cardId;
   if (e.kind === "draw" && e.by === me) return e.cardId ?? null;
@@ -422,16 +491,29 @@ function CardFace({ card, tiny }: { card: CardT; tiny?: boolean }) {
       </div>
     );
   }
+  // Like a printed quartet card: the big animal on top, and the whole
+  // quartet listed underneath so you know what else to ask for.
   return (
     <div
-      className="flex h-24 w-[4.25rem] flex-col items-center justify-between rounded-lg border-[3px] bg-white p-1 shadow"
+      className="flex h-32 w-[5.5rem] flex-col items-center rounded-lg border-[3px] bg-white p-1 shadow"
       style={{ borderColor: cat.color }}
     >
-      <span className="text-[10px] leading-tight font-medium" style={{ color: cat.color }}>
+      <span className="text-[10px] leading-tight font-bold" style={{ color: cat.color }}>
         {cat.name}
       </span>
-      <span className="text-3xl">{card.emoji}</span>
-      <span className="text-xs font-semibold">{card.name}</span>
+      <span className="text-3xl leading-tight">{card.emoji}</span>
+      <span className="text-xs leading-tight font-bold">{card.name}</span>
+      <ul className="mt-auto w-full border-t pt-0.5 text-[10px] leading-[1.2]" style={{ borderColor: cat.color }}>
+        {cat.cards.map((c) => (
+          <li
+            key={c.id}
+            className={`truncate text-start ${c.id === card.id ? "font-bold" : "text-gray-500"}`}
+            style={c.id === card.id ? { color: cat.color } : undefined}
+          >
+            {c.emoji} {c.name}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

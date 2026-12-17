@@ -6,10 +6,12 @@
 //   Optionally they can also show the request on screen (for young kids).
 // - The other player decides: picks a card from their own hand and hands it
 //   over, or says "אין לי, קח/י מהקופה".
-// - The asker clicks the pile to draw a card.
+// - The asker clicks the pile to draw a card; the turn then passes.
 // - A player lays down a completed quartet by clicking it.
-// - The asker ends the turn by clicking "סיימתי".
-// Nobody checks whether "אין לי" was true; that is part of the therapy.
+// - The asker may also end the turn by clicking "סיימתי".
+// Nobody checks whether "אין לי" was true, unless the therapist turns on
+// "detect lies": then only the therapist is told when the child said "אין לי"
+// while holding the card.
 //
 // The server holds the full state; clients only ever receive a PlayerView,
 // so each side sees only its own hand (unless the therapist turns on
@@ -46,6 +48,8 @@ export type GameState = {
   answer: "gave" | "no" | null;
   /** Therapist option: see the child's cards. */
   showChildHand: boolean;
+  /** Therapist option: tell (only) the therapist when the child's "אין לי" isn't true. */
+  detectLies: boolean;
   status: "playing" | "finished";
   winner: PlayerId | "tie" | null;
   /** Grows by one on every action; lets clients animate "new" things. */
@@ -60,7 +64,8 @@ export type GameAction =
   | { type: "draw" }
   | { type: "layDown"; categoryId: string }
   | { type: "endTurn" }
-  | { type: "showChildHand"; value: boolean };
+  | { type: "showChildHand"; value: boolean }
+  | { type: "detectLies"; value: boolean };
 
 export type GameOptions = {
   /** How many categories to play with (2..8). Fewer = shorter game. */
@@ -123,6 +128,7 @@ export function newGame(opts: GameOptions = {}, prev?: GameState): GameState {
     request: null,
     answer: null,
     showChildHand: prev?.showChildHand ?? false,
+    detectLies: prev?.detectLies ?? false,
     status: "playing",
     winner: null,
     seq: (prev?.seq ?? 0) + 1,
@@ -133,7 +139,7 @@ export function newGame(opts: GameOptions = {}, prev?: GameState): GameState {
 /** Games saved by the old (automatic) version are replaced by a fresh deal. */
 export function upgradeState(state: unknown): GameState {
   const s = state as Partial<GameState> | null;
-  if (s && s.mode === "table") return s as GameState;
+  if (s && s.mode === "table") return { detectLies: false, ...s } as GameState;
   return newGame();
 }
 
@@ -141,6 +147,10 @@ export function applyAction(state: GameState, player: PlayerId, action: GameActi
   if (action.type === "showChildHand") {
     if (player !== "therapist") throw new GameError("therapist_only");
     return { ...state, showChildHand: action.value, seq: state.seq + 1 };
+  }
+  if (action.type === "detectLies") {
+    if (player !== "therapist") throw new GameError("therapist_only");
+    return { ...state, detectLies: action.value, seq: state.seq + 1 };
   }
   if (state.status !== "playing") throw new GameError("game_over");
 
@@ -186,8 +196,15 @@ export function applyAction(state: GameState, player: PlayerId, action: GameActi
       const [drawn, ...rest] = state.deck;
       next.deck = rest;
       next.hands = { ...state.hands, [player]: [...myHand, drawn] } as Record<PlayerId, string[]>;
-      if (myTurn) next.answer = null;
       next.log = pushLog(next.log, { kind: "draw", by: player, cardId: drawn });
+      if (myTurn) {
+        // Drawing from the pile ends the asker's turn, like at a real table.
+        const to = opponentOf(player);
+        next.turn = to;
+        next.request = null;
+        next.answer = null;
+        next.log = pushLog(next.log, { kind: "turn", to });
+      }
       break;
     }
     case "layDown": {
@@ -235,6 +252,12 @@ export type PlayerView = {
   request: string | null;
   answer: GameState["answer"];
   showChildHand: boolean;
+  detectLies: boolean;
+  /**
+   * Therapist only, when "detect lies" is on: the child just said "אין לי"
+   * to the card shown on screen; does the child actually hold it?
+   */
+  lieCheck: { cardId: string; has: boolean } | null;
   status: GameState["status"];
   winner: GameState["winner"];
   seq: number;
@@ -255,6 +278,15 @@ export function viewFor(state: GameState, me: PlayerId): PlayerView {
     request: state.request,
     answer: state.answer,
     showChildHand: state.showChildHand,
+    detectLies: state.detectLies,
+    lieCheck:
+      me === "therapist" &&
+      state.detectLies &&
+      state.turn === "therapist" &&
+      state.answer === "no" &&
+      state.request
+        ? { cardId: state.request, has: state.hands.child.includes(state.request) }
+        : null,
     status: state.status,
     winner: state.winner,
     seq: state.seq,
@@ -263,6 +295,15 @@ export function viewFor(state: GameState, me: PlayerId): PlayerView {
       e.kind === "draw" && e.by !== me ? { kind: "draw", by: e.by } : e,
     ),
   };
+}
+
+/**
+ * Therapist-only check, when "detect lies" is on and the child just said
+ * "אין לי": does the child hold the card the therapist asked for out loud?
+ */
+export function checkChildHas(state: GameState, player: PlayerId, cardId: string): boolean {
+  if (player !== "therapist" || !state.detectLies) throw new GameError("therapist_only");
+  return state.hands.child.includes(cardId);
 }
 
 /** Categories still in play (not yet laid down by anyone). */

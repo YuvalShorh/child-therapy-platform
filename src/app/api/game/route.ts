@@ -4,6 +4,7 @@ import {
   type GameAction,
   GameError,
   applyAction,
+  checkChildHas,
   newGame,
   viewFor,
 } from "@/lib/quartets/engine";
@@ -12,6 +13,7 @@ import {
 //   { ...credential, op: "view" }                     -> my view of the game
 //   { ...credential, op: "act", action: {...} }       -> do something at the table
 //   { ...credential, op: "new" }                      -> deal a new game
+//   { ...credential, op: "check", cardId }            -> therapist: does the child hold it?
 export async function POST(request: Request) {
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   const cred = parseCredential(body);
@@ -30,6 +32,13 @@ export async function POST(request: Request) {
         if (!action) return Response.json({ error: "bad_request" }, { status: 400 });
         const state = await updateGame(sessionId, (s) => applyAction(s, role, action));
         return Response.json(viewFor(state, role));
+      }
+      case "check": {
+        if (typeof body.cardId !== "string") {
+          return Response.json({ error: "bad_request" }, { status: 400 });
+        }
+        const has = checkChildHas(await getGame(sessionId), role, body.cardId);
+        return Response.json({ has });
       }
       case "new": {
         const state = await updateGame(sessionId, (s) => {
@@ -61,7 +70,8 @@ function parseAction(raw: unknown): GameAction | null {
     case "layDown":
       return str(a.categoryId) ? { type: "layDown", categoryId: a.categoryId as string } : null;
     case "showChildHand":
-      return typeof a.value === "boolean" ? { type: "showChildHand", value: a.value } : null;
+    case "detectLies":
+      return typeof a.value === "boolean" ? { type: a.type, value: a.value } : null;
     case "no":
     case "draw":
     case "endTurn":
