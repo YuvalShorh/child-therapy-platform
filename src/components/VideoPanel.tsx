@@ -105,7 +105,7 @@ function ConnectionBanner() {
   return <div className="rounded-lg bg-gray-700 p-2 text-center text-sm text-white">{text}</div>;
 }
 
-type DeviceProblem = { camera: boolean; mic: boolean };
+type DeviceProblem = { camera: boolean; mic: boolean; reason: string };
 
 /** Turns on camera and mic once connected; shows a gentle note + retry if they fail. */
 function MediaStarter() {
@@ -116,16 +116,34 @@ function MediaStarter() {
 
   const start = useCallback(async () => {
     setBusy(true);
-    const lp = room.localParticipant;
-    const [cam, mic] = await Promise.allSettled([
-      lp.setCameraEnabled(true),
-      lp.setMicrophoneEnabled(true),
-    ]);
-    for (const r of [cam, mic]) {
-      if (r.status === "rejected") console.error("device start failed", r.reason);
+    // Ask for camera and mic in ONE permission request first. Two parallel
+    // requests make mobile Chrome show one prompt and silently reject the
+    // other, which left the microphone never granted.
+    try {
+      const probe = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+      probe.getTracks().forEach((t) => t.stop());
+    } catch (e) {
+      console.warn("combined permission request failed", e);
     }
-    const p = { camera: cam.status === "rejected", mic: mic.status === "rejected" };
-    setProblem(p.camera || p.mic ? p : null);
+    // Then turn them on one after the other, never in parallel.
+    const lp = room.localParticipant;
+    const failed = { camera: false, mic: false };
+    const reasons: string[] = [];
+    try {
+      await lp.setCameraEnabled(true);
+    } catch (e) {
+      failed.camera = true;
+      reasons.push((e as Error).name);
+      console.error("camera start failed", e);
+    }
+    try {
+      await lp.setMicrophoneEnabled(true);
+    } catch (e) {
+      failed.mic = true;
+      reasons.push((e as Error).name);
+      console.error("mic start failed", e);
+    }
+    setProblem(failed.camera || failed.mic ? { ...failed, reason: reasons.join(", ") } : null);
     setBusy(false);
   }, [room]);
 
@@ -144,6 +162,7 @@ function MediaStarter() {
       <span>
         אין גישה {what}, אבל אפשר לראות ולשמוע את הצד השני. אולי הם פתוחים בחלון או בתוכנה אחרת, או
         שצריך לאשר גישה בדפדפן (סמל המנעול ליד הכתובת).
+        {problem.reason && <span className="opacity-60" dir="ltr"> ({problem.reason})</span>}
       </span>
       <button
         onClick={() => void start()}
