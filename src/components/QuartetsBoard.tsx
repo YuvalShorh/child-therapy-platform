@@ -1,6 +1,7 @@
 "use client";
 
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { type Card as CardT, getCard, getCategory, matchSpokenCard } from "@/lib/quartets/cards";
 import {
   type GameAction,
@@ -11,12 +12,13 @@ import {
   opponentOf,
 } from "@/lib/quartets/engine";
 import type { Credential } from "@/lib/participant-types";
-import { getBrowserClient } from "@/lib/supabase/browser";
+import { SettingsSlot } from "./TherapistMenu";
 
 type Props = {
   credential: Credential;
-  sessionId: string;
   names: Record<PlayerId, string>;
+  /** Grows whenever the server says the game changed; we then refetch our view. */
+  signal: number;
 };
 
 const ERRORS: Record<string, string> = {
@@ -31,7 +33,7 @@ const ERRORS: Record<string, string> = {
 // A "real card table": the computer never decides for the players.
 // The asker asks out loud, the other side chooses what to hand over or says
 // "אין לי", and drawing, laying down and ending the turn are all clicks.
-export default function QuartetsBoard({ credential, sessionId, names }: Props) {
+export default function QuartetsBoard({ credential, names, signal }: Props) {
   const [view, setView] = useState<PlayerView | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -42,7 +44,8 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
   const [checkResult, setCheckResult] = useState<{ cardId: string; has: boolean } | null>(null);
   const [checkSeq, setCheckSeq] = useState(0);
   const [pickerCat, setPickerCat] = useState<string | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  // Therapist settings live in the side menu (see TherapistMenu).
+  const settingsSlot = useContext(SettingsSlot);
   const [listening, setListening] = useState(false);
   // Sound on/off is remembered on this device.
   const [muted, setMuted] = useState(() => typeof window !== "undefined" && localStorage.getItem("quartets-muted") === "1");
@@ -79,22 +82,16 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
       .catch(() => setError("לא הצלחנו לטעון את המשחק"));
   }, [call, accept]);
 
-  // Initial load + live updates: the server broadcasts "game changed" on the
-  // session's channel and we refetch our own (private) view.
+  // Initial load + live updates: the room hears "game changed" on the
+  // session's channel (signal) and we refetch our own (private) view.
   useEffect(() => {
     refresh();
-    const supabase = getBrowserClient();
-    const channel = supabase
-      .channel(`session:${sessionId}`)
-      .on("broadcast", { event: "game" }, () => refresh())
-      .subscribe();
+  }, [refresh, signal]);
+  useEffect(() => {
     const onFocus = () => refresh();
     window.addEventListener("focus", onFocus);
-    return () => {
-      window.removeEventListener("focus", onFocus);
-      supabase.removeChannel(channel);
-    };
-  }, [refresh, sessionId]);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refresh]);
 
   async function send(body: Record<string, unknown>) {
     setBusy(true);
@@ -284,18 +281,15 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
             <IconButton label={muted ? "להפעיל צלילים" : "להשתיק צלילים"} onClick={toggleMute}>
               {muted ? "🔇" : "🔊"}
             </IconButton>
-            {me === "therapist" && (
-              <IconButton label="הגדרות" onClick={() => setSettingsOpen((o) => !o)} active={settingsOpen}>
-                ⚙️
-              </IconButton>
-            )}
           </div>
         </div>
       </div>
 
-      {/* Therapist settings (gear) */}
-      {me === "therapist" && settingsOpen && (
-        <div className="absolute top-14 left-3 z-40 flex w-72 flex-col gap-2 rounded-xl bg-white p-3 text-sm text-gray-800 shadow-xl">
+      {/* Therapist settings, shown in the side menu */}
+      {me === "therapist" &&
+        settingsSlot &&
+        createPortal(
+        <div className="flex flex-col gap-2 text-sm text-gray-800">
           <label className="flex cursor-pointer items-center gap-2">
             <input
               type="checkbox"
@@ -342,16 +336,14 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
           <button
             type="button"
             disabled={busy}
-            onClick={() => {
-              setSettingsOpen(false);
-              send({ op: "new" });
-            }}
+            onClick={() => send({ op: "new" })}
             className="rounded-full border border-amber-500 px-3 py-1 text-amber-700 hover:bg-amber-50"
           >
-            חלוקה מחדש
+            משחק חדש (חלוקה מחדש)
           </button>
-        </div>
-      )}
+        </div>,
+          settingsSlot,
+        )}
 
       {/* ---- Middle of the table: just the pile, and small signs around it ---- */}
       <div className="flex flex-1 items-center justify-center gap-4">
