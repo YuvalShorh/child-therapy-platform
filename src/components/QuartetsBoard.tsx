@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type Card as CardT, getCard, getCategory } from "@/lib/quartets/cards";
 import {
   type GameAction,
@@ -57,11 +57,16 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
     [credential],
   );
 
+  // Never let an older answer overwrite a newer one.
+  const accept = useCallback((v: PlayerView) => {
+    setView((cur) => (cur && v.seq < cur.seq ? cur : v));
+  }, []);
+
   const refresh = useCallback(() => {
     call({ op: "view" })
-      .then(setView)
+      .then(accept)
       .catch(() => setError("לא הצלחנו לטעון את המשחק"));
-  }, [call]);
+  }, [call, accept]);
 
   // Initial load + live updates: the server broadcasts "game changed" on the
   // session's channel and we refetch our own (private) view.
@@ -84,7 +89,7 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
     setBusy(true);
     setError(null);
     try {
-      setView(await call(body));
+      accept(await call(body));
       setSelectedCard(null);
       setPicker(null);
       setPickerCat(null);
@@ -117,6 +122,46 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
     }
   }
 
+
+  // --- Flying cards: when a card is handed over or drawn, both screens see
+  // it travel across the table. ---------------------------------------------
+  const boardRef = useRef<HTMLDivElement>(null);
+  const deckRef = useRef<HTMLButtonElement>(null);
+  const myHandRef = useRef<HTMLDivElement>(null);
+  const oppHandRef = useRef<HTMLDivElement>(null);
+  const [flights, setFlights] = useState<Flight[]>([]);
+  const lastSeen = useRef<{ seq: number; key: string } | null>(null);
+
+  useEffect(() => {
+    if (!view) return;
+    const e = [...view.log].reverse().find((x) => x.kind !== "turn");
+    const key = JSON.stringify([view.log.length, e]);
+    const prev = lastSeen.current;
+    lastSeen.current = { seq: view.seq, key };
+    if (!prev || view.seq <= prev.seq || key === prev.key || !e) return;
+    const me = view.me;
+    let from: RefObject<HTMLElement | null> | null = null;
+    let to: RefObject<HTMLElement | null> | null = null;
+    let cardId: string | null = null;
+    if (e.kind === "give") {
+      from = e.by === me ? myHandRef : oppHandRef;
+      to = e.by === me ? oppHandRef : myHandRef;
+      cardId = e.cardId;
+    } else if (e.kind === "draw") {
+      from = deckRef;
+      to = e.by === me ? myHandRef : oppHandRef;
+      cardId = e.by === me ? (e.cardId ?? null) : null;
+    }
+    const board = boardRef.current?.getBoundingClientRect();
+    const a = from?.current?.getBoundingClientRect();
+    const b = to?.current?.getBoundingClientRect();
+    if (!board || !a || !b) return;
+    const center = (r: DOMRect) => ({ x: r.left + r.width / 2 - board.left, y: r.top + r.height / 2 - board.top });
+    const id = view.seq;
+    setFlights((f) => [...f, { id, from: center(a), to: center(b), cardId }]);
+  }, [view]);
+
+
   if (!view) {
     return <div className="p-6 text-center text-gray-500">{error ?? "טוענים את המשחק…"}</div>;
   }
@@ -135,45 +180,54 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
   const lie = view.lieCheck ?? (childSaidNo && checkResult && checkSeq === view.seq ? checkResult : null);
 
   return (
-    <div className="flex min-h-full flex-col gap-2 rounded-2xl bg-white p-3 shadow-sm">
-      {/* The other player's side of the table */}
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-semibold">{names[other]}</span>
-        {view.opponentHand ? (
-          <div className="flex flex-wrap gap-1 rounded-lg bg-amber-50 p-1" title="הקלפים של הילד/ה (רק את/ה רואה)">
-            {view.opponentHand.map((id) => (
-              <CardFace key={id} card={getCard(id)} tiny />
-            ))}
-          </div>
-        ) : (
-          <div className="ms-4 flex -space-x-4 space-x-reverse">
-            {Array.from({ length: view.opponentCardCount }).map((_, i) => (
-              <CardBack key={i} small />
-            ))}
-          </div>
-        )}
-        <span className="text-sm text-gray-500">({view.opponentCardCount} קלפים)</span>
-        <QuartetRow cats={view.quartets[other]} />
+    <div
+      ref={boardRef}
+      className="relative flex min-h-full flex-col gap-2 overflow-hidden rounded-2xl bg-gradient-to-b from-emerald-700 via-emerald-600 to-emerald-700 p-3 text-white shadow-inner"
+    >
+      {/* ---- The other player's side (top) ---- */}
+      <div className="flex items-start justify-between gap-3">
+        <PlayerBadge name={names[other]} count={view.quartets[other].length} active={view.turn === other && playing} />
+        <div ref={oppHandRef} className="flex min-w-0 flex-1 justify-center">
+          {view.opponentHand ? (
+            <div className="flex flex-wrap justify-center gap-1 rounded-lg bg-white/15 p-1" title="הקלפים של הילד/ה (רק את/ה רואה)">
+              {view.opponentHand.map((id) => (
+                <CardFace key={id} card={getCard(id)} tiny />
+              ))}
+            </div>
+          ) : (
+            <Fan count={view.opponentCardCount} />
+          )}
+        </div>
+        <QuartetPiles cats={view.quartets[other]} />
       </div>
 
-      {/* Middle of the table: the pile + what is happening now */}
-      <div className="flex items-stretch gap-3 rounded-2xl bg-green-50 p-3">
+      {/* ---- Middle of the table: the pile + what is happening now ---- */}
+      <div className="flex flex-1 items-center gap-3">
         <button
+          ref={deckRef}
           type="button"
           disabled={!canDraw || busy}
           onClick={() => act({ type: "draw" })}
-          className={`flex shrink-0 flex-col items-center gap-1 rounded-xl p-1 transition ${
-            canDraw ? "cursor-pointer hover:-translate-y-1" : "cursor-default opacity-70"
-          } ${deckGlows ? "animate-pulse ring-4 ring-amber-400" : ""}`}
+          className={`relative flex shrink-0 flex-col items-center gap-1 rounded-xl p-2 transition ${
+            canDraw ? "cursor-pointer hover:-translate-y-1" : "cursor-default"
+          } ${deckGlows ? "animate-pulse ring-4 ring-amber-300" : ""}`}
           aria-label="לשלוף קלף מהקופה"
         >
-          {view.deckCount > 0 ? <CardBack /> : <div className="h-28 w-20 rounded-md border-2 border-dashed border-gray-300" />}
-          <span className={deckGlows ? "text-sm font-bold text-amber-700" : "text-xs text-gray-600"}>
+          {view.deckCount > 0 ? (
+            <div className="relative">
+              {view.deckCount > 2 && <div className="absolute top-1.5 left-1.5"><CardBack /></div>}
+              {view.deckCount > 1 && <div className="absolute top-0.5 left-0.5"><CardBack /></div>}
+              <div className="relative"><CardBack /></div>
+            </div>
+          ) : (
+            <div className="h-28 w-20 rounded-md border-2 border-dashed border-white/40" />
+          )}
+          <span className={deckGlows ? "text-sm font-bold text-amber-200" : "text-xs text-white/80"}>
             {deckGlows ? "👆 לחץ/י כאן לשלוף" : `קופה (${view.deckCount})${canDraw ? " · לחץ/י לשלוף" : ""}`}
           </span>
         </button>
 
-        <div className="flex min-w-0 flex-1 flex-col justify-center gap-2 text-center">
+        <div className="flex min-w-0 flex-1 flex-col justify-center gap-2 rounded-2xl bg-white/95 p-3 text-center text-gray-800 shadow">
           <Status view={view} names={names} me={me} />
 
           {/* Buttons for whoever is asking */}
@@ -235,6 +289,7 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
               </button>
             </div>
           )}
+          {error && <div className="text-sm text-red-600">{error}</div>}
         </div>
       </div>
 
@@ -242,7 +297,7 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
           or (therapist) quietly check what the child holds */}
       {myTurn && picker && (
         <div
-          className={`rounded-xl border-2 border-dashed p-2 ${picker === "check" ? "border-purple-400" : "border-sky-400"}`}
+          className={`rounded-xl border-2 border-dashed bg-white/95 p-2 text-gray-800 ${picker === "check" ? "border-purple-400" : "border-sky-400"}`}
         >
           {picker === "check" && (
             <div className="mb-1 text-center text-sm text-purple-800">
@@ -283,76 +338,79 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
         </div>
       )}
 
-      {error && <div className="text-center text-sm text-red-600">{error}</div>}
-
-      {/* My hand, grouped by category */}
-      <div className="mt-auto flex flex-col gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-semibold">הקלפים שלך</span>
-          <QuartetRow cats={view.quartets[me]} />
-        </div>
-        {beingAsked && (
-          <div className="text-center text-sm text-gray-600">
-            {selectedCard ? null : <>יש לך את הקלף שביקשו? לחץ/י עליו ואז על &quot;להעביר&quot;</>}
+      {/* ---- My side (bottom) ---- */}
+      <div className="flex flex-col gap-2">
+        {beingAsked && !selectedCard && (
+          <div className="text-center text-sm text-white/90">
+            יש לך את הקלף שביקשו? לחץ/י עליו ואז על &quot;להעביר&quot;
           </div>
         )}
-        {/* Each quartet group sits in its own coloured tray: cards of the
-            same group close together, a clear gap between groups. */}
-        <div className="flex flex-wrap items-start justify-center gap-x-5 gap-y-3">
-          {[...handByCat.entries()].map(([catId, cards]) => {
-            const cat = getCategory(catId);
-            return (
-            <div
-              key={catId}
-              className="flex flex-col items-center gap-1 rounded-2xl border-2 p-1.5"
-              style={{ borderColor: cat.color, backgroundColor: `${cat.color}14` }}
-            >
-              <div className="text-xs font-bold lg:text-sm" style={{ color: cat.color }}>
-                {cat.name} · {cards.length} מתוך 4
-              </div>
-              <div className="flex gap-1">
-                {cards.map((c) => {
-                  const selected = selectedCard === c.id;
-                  return (
+        <div className="flex flex-wrap items-end justify-between gap-3 md:flex-nowrap">
+          <PlayerBadge name="את/ה" count={view.quartets[me].length} active={myTurn} />
+          {/* My hand: a fan per quartet group, a clear gap between groups */}
+          <div
+            ref={myHandRef}
+            className="order-last flex w-full min-w-0 flex-wrap items-end justify-center gap-x-6 gap-y-3 pt-3 md:order-none md:w-auto md:flex-1"
+          >
+            {[...handByCat.entries()].map(([catId, cards]) => {
+              const cat = getCategory(catId);
+              return (
+                <div key={catId} className="flex flex-col items-center gap-1">
+                  <div className="flex">
+                    {cards.map((c, i) => {
+                      const selected = selectedCard === c.id;
+                      const tilt = (i - (cards.length - 1) / 2) * 5;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          disabled={!beingAsked || busy}
+                          onClick={() => setSelectedCard(selected ? null : c.id)}
+                          style={{ transform: `rotate(${-tilt}deg) translateY(${selected ? -18 : Math.abs(tilt) * 0.6}px)` }}
+                          className={`relative rounded-lg transition ${i > 0 ? "-ms-7 lg:-ms-9" : ""} ${
+                            selected ? "z-20 ring-4 ring-amber-300" : "hover:z-10"
+                          } ${beingAsked ? "cursor-pointer hover:-translate-y-2" : "cursor-default"} ${
+                            fresh === c.id ? "ring-4 ring-lime-300" : ""
+                          }`}
+                        >
+                          <CardFace card={c} />
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <span
+                    className="rounded-full px-2 py-0.5 text-xs font-bold text-white shadow"
+                    style={{ backgroundColor: cat.color }}
+                  >
+                    {cat.name} · {cards.length} מתוך 4
+                  </span>
+                  {cards.length === 4 && playing && (
                     <button
-                      key={c.id}
                       type="button"
-                      disabled={!beingAsked || busy}
-                      onClick={() => setSelectedCard(selected ? null : c.id)}
-                      className={`rounded-lg transition ${selected ? "-translate-y-3 ring-4 ring-amber-400" : ""} ${
-                        beingAsked ? "cursor-pointer hover:-translate-y-1" : "cursor-default"
-                      } ${fresh === c.id ? "ring-4 ring-green-400" : ""}`}
+                      disabled={busy}
+                      onClick={() => act({ type: "layDown", categoryId: catId })}
+                      className="rounded-full bg-amber-400 px-3 py-1 text-sm font-bold text-amber-950 shadow hover:bg-amber-300"
                     >
-                      <CardFace card={c} />
+                      להניח רביעייה ✨
                     </button>
-                  );
-                })}
-              </div>
-              {cards.length === 4 && playing && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => act({ type: "layDown", categoryId: catId })}
-                  className="rounded-full bg-amber-500 px-3 py-1 text-sm font-bold text-white shadow hover:bg-amber-600"
-                >
-                  להניח רביעייה ✨
-                </button>
-              )}
-            </div>
-            );
-          })}
-          {view.myHand.length === 0 && playing && (
-            <span className="text-gray-500">
-              אין לך קלפים כרגע{view.deckCount > 0 ? " · אפשר לשלוף מהקופה" : ""}
-            </span>
-          )}
+                  )}
+                </div>
+              );
+            })}
+            {view.myHand.length === 0 && playing && (
+              <span className="text-white/80">
+                אין לך קלפים כרגע{view.deckCount > 0 ? " · אפשר לשלוף מהקופה" : ""}
+              </span>
+            )}
+          </div>
+          <QuartetPiles cats={view.quartets[me]} />
         </div>
         {selectedCard && beingAsked && (
           <button
             type="button"
             disabled={busy}
             onClick={() => act({ type: "give", cardId: selectedCard })}
-            className="self-center rounded-full bg-green-600 px-6 py-2 text-lg font-bold text-white shadow hover:bg-green-700"
+            className="self-center rounded-full bg-amber-400 px-6 py-2 text-lg font-bold text-amber-950 shadow hover:bg-amber-300"
           >
             להעביר את {getCard(selectedCard).name} {getCard(selectedCard).emoji} ל{names[other]} ✋
           </button>
@@ -360,10 +418,10 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
       </div>
 
       {/* Therapist tools / new game */}
-      <div className="flex flex-wrap items-center justify-center gap-2 border-t pt-2 text-sm">
+      <div className="flex flex-wrap items-center justify-center gap-2 border-t border-white/20 pt-2 text-sm text-white/90">
         {me === "therapist" && (
           <>
-            <label className="flex cursor-pointer items-center gap-1 text-gray-600">
+            <label className="flex cursor-pointer items-center gap-1">
               <input
                 type="checkbox"
                 checked={view.showChildHand}
@@ -372,7 +430,7 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
               />
               לראות את הקלפים של {names.child}
             </label>
-            <label className="flex cursor-pointer items-center gap-1 text-gray-600">
+            <label className="flex cursor-pointer items-center gap-1">
               <input
                 type="checkbox"
                 checked={view.detectLies}
@@ -386,7 +444,7 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
                 type="button"
                 disabled={busy}
                 onClick={() => act({ type: "endTurn" })}
-                className="rounded-full border border-gray-400 px-3 py-1 text-gray-600 hover:bg-gray-50"
+                className="rounded-full border border-white/50 px-3 py-1 hover:bg-white/10"
               >
                 להעביר את התור אליי
               </button>
@@ -398,11 +456,18 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
             type="button"
             disabled={busy}
             onClick={() => send({ op: "new" })}
-            className="rounded-full border border-amber-600 px-4 py-1 text-amber-700 hover:bg-amber-50"
+            className="rounded-full border border-amber-300 px-4 py-1 text-amber-200 hover:bg-white/10"
           >
             {view.status === "finished" ? "משחק חדש" : "חלוקה מחדש"}
           </button>
         )}
+      </div>
+
+      {/* Cards in flight */}
+      <div className="pointer-events-none absolute inset-0 z-30">
+        {flights.map((f) => (
+          <FlyingCard key={f.id} flight={f} onDone={() => setFlights((all) => all.filter((x) => x.id !== f.id))} />
+        ))}
       </div>
     </div>
   );
@@ -494,7 +559,7 @@ function CardFace({ card, tiny }: { card: CardT; tiny?: boolean }) {
   if (tiny) {
     return (
       <div
-        className="flex h-12 w-10 flex-col items-center justify-center rounded border-2 bg-white leading-none"
+        className="flex h-12 w-10 flex-col items-center justify-center rounded border-2 bg-white leading-none text-gray-900"
         style={{ borderColor: cat.color }}
         title={`${card.name} (${cat.name})`}
       >
@@ -507,7 +572,7 @@ function CardFace({ card, tiny }: { card: CardT; tiny?: boolean }) {
   // quartet listed underneath so you know what else to ask for.
   return (
     <div
-      className="flex h-32 w-[5.5rem] flex-col items-center rounded-lg border-[3px] bg-white p-1 shadow lg:h-40 lg:w-28 2xl:h-48 2xl:w-32"
+      className="flex h-32 w-[5.5rem] flex-col items-center rounded-lg border-[3px] bg-white p-1 text-gray-900 shadow lg:h-40 lg:w-28 2xl:h-48 2xl:w-32"
       style={{ borderColor: cat.color }}
     >
       <span className="text-[10px] leading-tight font-bold" style={{ color: cat.color }}>
@@ -533,23 +598,102 @@ function CardFace({ card, tiny }: { card: CardT; tiny?: boolean }) {
 function CardBack({ small }: { small?: boolean }) {
   return (
     <div
-      className={`${small ? "h-10 w-7" : "h-28 w-20"} rounded-md border-2 border-white bg-gradient-to-br from-amber-400 to-orange-500 shadow`}
-    />
+      className={`${small ? "h-16 w-11" : "h-28 w-20"} rounded-md border-2 border-white bg-gradient-to-br from-amber-400 to-orange-500 shadow-md`}
+    >
+      <div className="m-1 h-[calc(100%-0.5rem)] rounded-sm border border-white/60 bg-[radial-gradient(circle,rgba(255,255,255,0.35)_1px,transparent_1px)] bg-[length:6px_6px]" />
+    </div>
   );
 }
 
-function QuartetRow({ cats }: { cats: string[] }) {
-  if (cats.length === 0) return null;
+/** The other player's hand: face-down cards spread in an upside-down fan. */
+function Fan({ count }: { count: number }) {
+  if (count === 0) return <span className="text-sm text-white/70">אין קלפים ביד</span>;
+  const spread = Math.min(8, 40 / count);
   return (
-    <div className="flex flex-wrap items-center gap-1 text-sm">
+    <div className="flex pt-1">
+      {Array.from({ length: count }).map((_, i) => {
+        const tilt = (i - (count - 1) / 2) * spread;
+        return (
+          <div
+            key={i}
+            className={i > 0 ? "-ms-6" : ""}
+            style={{ transform: `rotate(${tilt}deg) translateY(${-Math.abs(tilt) * 0.5}px)`, transformOrigin: "top center" }}
+          >
+            <CardBack small />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function PlayerBadge({ name, count, active }: { name: string; count: number; active: boolean }) {
+  return (
+    <div
+      className={`flex shrink-0 flex-col items-center rounded-xl px-3 py-1 text-center ${
+        active ? "bg-amber-300 text-amber-950 shadow" : "bg-black/20"
+      }`}
+    >
+      <span className="font-bold">{name}</span>
+      <span className="text-xs">רביעיות: {count}</span>
+    </div>
+  );
+}
+
+/** Completed quartets, each a small stack of 4 cards laid one on another. */
+function QuartetPiles({ cats }: { cats: string[] }) {
+  return (
+    <div className="flex min-w-16 shrink-0 flex-wrap justify-end gap-2">
       {cats.map((id) => {
         const cat = getCategory(id);
         return (
-          <span key={id} className="rounded-full px-2 py-0.5 text-white" style={{ backgroundColor: cat.color }}>
-            {cat.cards.map((c) => c.emoji).join("")} {cat.name}
-          </span>
+          <div key={id} className="flex flex-col items-center" title={cat.name}>
+            <div className="flex">
+              {cat.cards.map((c, i) => (
+                <div
+                  key={c.id}
+                  className={`flex h-12 w-9 items-center justify-center rounded border-2 bg-white text-lg shadow ${i > 0 ? "-ms-6" : ""}`}
+                  style={{ borderColor: cat.color }}
+                >
+                  {c.emoji}
+                </div>
+              ))}
+            </div>
+            <span className="text-[10px] text-white/90">{cat.name}</span>
+          </div>
         );
       })}
+    </div>
+  );
+}
+
+type Flight = { id: number; from: { x: number; y: number }; to: { x: number; y: number }; cardId: string | null };
+
+function FlyingCard({ flight, onDone }: { flight: Flight; onDone: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const done = useRef(onDone);
+  useLayoutEffect(() => {
+    done.current = onDone;
+  });
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const dx = flight.to.x - flight.from.x;
+    const dy = flight.to.y - flight.from.y;
+    const anim = el.animate(
+      [
+        { transform: "translate(-50%, -50%) scale(1) rotate(0deg)", opacity: 1 },
+        { transform: `translate(calc(-50% + ${dx * 0.5}px), calc(-50% + ${dy * 0.5 - 40}px)) scale(1.25) rotate(-8deg)`, opacity: 1 },
+        { transform: `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px)) scale(0.9) rotate(0deg)`, opacity: 0.2 },
+      ],
+      { duration: 900, easing: "ease-in-out" },
+    );
+    anim.onfinish = () => done.current();
+    return () => anim.cancel();
+  }, [flight]);
+  return (
+    <div ref={ref} className="absolute" style={{ left: flight.from.x, top: flight.from.y, transform: "translate(-50%, -50%)" }}>
+      {flight.cardId ? <CardFace card={getCard(flight.cardId)} /> : <CardBack />}
     </div>
   );
 }
