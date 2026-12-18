@@ -1,4 +1,5 @@
 import "server-only";
+import { after } from "next/server";
 import { type GameState, newGame, upgradeState } from "@/lib/quartets/engine";
 import { createAdminClient } from "@/lib/supabase/server";
 
@@ -52,7 +53,10 @@ export async function updateGame(
       .select("version");
     if (error) throw error;
     if (data && data.length === 1) {
-      await notify(sessionId, version + 1);
+      // Tell the other screen once this reply is on its way, so the player
+      // who clicked doesn't wait for the broadcast.
+      const v = version + 1;
+      after(() => notify(sessionId, v));
       return next;
     }
   }
