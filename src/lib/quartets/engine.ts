@@ -50,6 +50,8 @@ export type GameState = {
   showChildHand: boolean;
   /** Therapist option: tell (only) the therapist when the child's "אין לי" isn't true. */
   detectLies: boolean;
+  /** Therapist option: ask by voice (speech recognition fills in the card). */
+  voiceAsk: boolean;
   status: "playing" | "finished";
   winner: PlayerId | "tie" | null;
   /** Grows by one on every action; lets clients animate "new" things. */
@@ -65,7 +67,8 @@ export type GameAction =
   | { type: "layDown"; categoryId: string }
   | { type: "endTurn" }
   | { type: "showChildHand"; value: boolean }
-  | { type: "detectLies"; value: boolean };
+  | { type: "detectLies"; value: boolean }
+  | { type: "voiceAsk"; value: boolean };
 
 export type GameOptions = {
   /** How many categories to play with (2..8). Fewer = shorter game. */
@@ -129,6 +132,7 @@ export function newGame(opts: GameOptions = {}, prev?: GameState): GameState {
     answer: null,
     showChildHand: prev?.showChildHand ?? false,
     detectLies: prev?.detectLies ?? false,
+    voiceAsk: prev?.voiceAsk ?? false,
     status: "playing",
     winner: null,
     seq: (prev?.seq ?? 0) + 1,
@@ -139,7 +143,7 @@ export function newGame(opts: GameOptions = {}, prev?: GameState): GameState {
 /** Games saved by the old (automatic) version are replaced by a fresh deal. */
 export function upgradeState(state: unknown): GameState {
   const s = state as Partial<GameState> | null;
-  if (s && s.mode === "table") return { detectLies: false, ...s } as GameState;
+  if (s && s.mode === "table") return { detectLies: false, voiceAsk: false, ...s } as GameState;
   return newGame();
 }
 
@@ -151,6 +155,10 @@ export function applyAction(state: GameState, player: PlayerId, action: GameActi
   if (action.type === "detectLies") {
     if (player !== "therapist") throw new GameError("therapist_only");
     return { ...state, detectLies: action.value, seq: state.seq + 1 };
+  }
+  if (action.type === "voiceAsk") {
+    if (player !== "therapist") throw new GameError("therapist_only");
+    return { ...state, voiceAsk: action.value, seq: state.seq + 1 };
   }
   if (state.status !== "playing") throw new GameError("game_over");
 
@@ -253,6 +261,7 @@ export type PlayerView = {
   answer: GameState["answer"];
   showChildHand: boolean;
   detectLies: boolean;
+  voiceAsk: boolean;
   /**
    * Therapist only, when "detect lies" is on: the child just said "אין לי"
    * to the card shown on screen; does the child actually hold it?
@@ -279,6 +288,7 @@ export function viewFor(state: GameState, me: PlayerId): PlayerView {
     answer: state.answer,
     showChildHand: state.showChildHand,
     detectLies: state.detectLies,
+    voiceAsk: state.voiceAsk,
     lieCheck:
       me === "therapist" &&
       state.detectLies &&

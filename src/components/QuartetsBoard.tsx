@@ -1,7 +1,7 @@
 "use client";
 
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type Card as CardT, getCard, getCategory } from "@/lib/quartets/cards";
+import { type Card as CardT, getCard, getCategory, matchSpokenCard } from "@/lib/quartets/cards";
 import {
   type GameAction,
   type LogEntry,
@@ -43,6 +43,7 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
   const [checkSeq, setCheckSeq] = useState(0);
   const [pickerCat, setPickerCat] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [listening, setListening] = useState(false);
   // Sound on/off is remembered on this device.
   const [muted, setMuted] = useState(() => typeof window !== "undefined" && localStorage.getItem("quartets-muted") === "1");
   const mutedRef = useRef(muted);
@@ -132,6 +133,38 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
     }
   }
 
+
+  // Small messages fade away by themselves.
+  useEffect(() => {
+    if (!error) return;
+    const t = setTimeout(() => setError(null), 4000);
+    return () => clearTimeout(t);
+  }, [error]);
+
+  // Ask by voice: listen once, find the animal that was named, and show it
+  // on both screens (the same as choosing it with 📝).
+  function listen(categoryIds: string[]) {
+    const Recognition = speechRecognitionCtor();
+    if (!Recognition || listening) return;
+    const rec = new Recognition();
+    rec.lang = "he-IL";
+    rec.interimResults = false;
+    rec.maxAlternatives = 5;
+    rec.onresult = (e) => {
+      const heard = Array.from(e.results[0] ?? [], (alt) => alt.transcript);
+      const cardId = matchSpokenCard(heard, categoryIds);
+      if (cardId) act({ type: "request", cardId });
+      else setError("לא זיהיתי שם של חיה. אפשר לנסות שוב או לבחור ב-📝");
+    };
+    rec.onerror = (e) => {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") setError("צריך לאשר גישה למיקרופון");
+      else if (e.error !== "no-speech" && e.error !== "aborted") setError("זיהוי הדיבור לא עבד, אפשר לבחור ב-📝");
+    };
+    rec.onend = () => setListening(false);
+    setListening(true);
+    setError(null);
+    rec.start();
+  }
 
   // --- Flying cards: when a card is handed over or drawn, both screens see
   // it travel across the table. ---------------------------------------------
@@ -249,6 +282,21 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
             />
             לגלות אם {names.child} אומר/ת &quot;אין לי&quot; כשיש
           </label>
+          <label className="flex cursor-pointer items-start gap-2">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={view.voiceAsk}
+              disabled={busy}
+              onChange={(e) => act({ type: "voiceAsk", value: e.target.checked })}
+            />
+            <span>
+              לבקש בקול 🎤 (זיהוי דיבור)
+              <span className="block text-xs text-gray-500">
+                בכרום ובספארי הקול נשלח לזיהוי אצל גוגל או אפל. עובד רק בדפדפנים שתומכים בזה.
+              </span>
+            </span>
+          </label>
           {beingAsked && (
             <button
               type="button"
@@ -279,9 +327,9 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
         {view.request && playing && (
           <div className="flex flex-col items-center gap-1" title="הקלף שביקשו">
             <div className="rounded-lg ring-4 ring-sky-300">
-              <CardFace card={getCard(view.request)} tiny />
+              <CardFace card={getCard(view.request)} />
             </div>
-            <span className="text-lg">❓</span>
+            <span className="text-2xl">❓</span>
           </div>
         )}
 
@@ -417,9 +465,21 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
                 <IconButton label="להראות על המסך מה ביקשתי" onClick={() => setPicker((p) => (p === "show" ? null : "show"))} active={picker === "show"}>
                   📝
                 </IconButton>
-                <IconButton label="לסיים את התור" onClick={() => act({ type: "endTurn" })}>
-                  ⏭️
-                </IconButton>
+                {view.voiceAsk && speechRecognitionCtor() && (
+                  <IconButton
+                    label="לבקש בקול: לוחצים ואומרים למשל יש לך פרה?"
+                    onClick={() => listen(openCategories(view))}
+                    active={listening}
+                  >
+                    <span className={listening ? "animate-pulse" : ""}>🎤</span>
+                  </IconButton>
+                )}
+                {/* Drawing ends the turn; this is only needed once the pile is empty. */}
+                {view.deckCount === 0 && (
+                  <IconButton label="לסיים את התור" onClick={() => act({ type: "endTurn" })}>
+                    ⏭️
+                  </IconButton>
+                )}
               </div>
             )}
             <PlayerBadge name="את/ה" count={view.quartets[me].length} active={myTurn} />
@@ -740,4 +800,20 @@ function playCardSound() {
   } catch {
     // No sound available; the game works the same.
   }
+}
+
+// Minimal typing for the browser's speech recognition (not in TS's DOM lib).
+type SpeechRecognitionLike = {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: ((e: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+};
+function speechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
+  if (typeof window === "undefined") return null;
+  const w = window as unknown as Record<string, unknown>;
+  return ((w.SpeechRecognition ?? w.webkitSpeechRecognition) as new () => SpeechRecognitionLike) ?? null;
 }
