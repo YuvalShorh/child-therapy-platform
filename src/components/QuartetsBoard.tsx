@@ -246,8 +246,11 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
             <Fan count={view.opponentCardCount} />
           )}
         </div>
-        <div className="flex items-start gap-2">
-          <QuartetPiles cats={view.quartets[other]} />
+        <div className="relative flex items-start gap-2">
+          {/* Their finished quartets: a column going down the side of the table */}
+          <div className="absolute top-full left-0 z-10 mt-2">
+            <QuartetPiles cats={view.quartets[other]} column="down" />
+          </div>
           <div className="flex flex-col gap-1">
             <IconButton label={muted ? "להפעיל צלילים" : "להשתיק צלילים"} onClick={toggleMute}>
               {muted ? "🔇" : "🔊"}
@@ -457,7 +460,11 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
       )}
 
       {/* ---- My side (bottom) ---- */}
-      <div className="flex flex-col gap-2">
+      <div className="relative flex flex-col gap-2">
+        {/* My finished quartets: a column going up the side, above my hand */}
+        <div className="absolute bottom-full left-0 z-10 mb-2">
+          <QuartetPiles cats={view.quartets[me]} column="up" />
+        </div>
         <div className="flex flex-wrap items-end justify-between gap-3 md:flex-nowrap">
           <div className="flex flex-col items-center gap-1.5">
             {myTurn && (
@@ -496,7 +503,6 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
               onLayDown={(catId) => act({ type: "layDown", categoryId: catId })}
             />
           </div>
-          <QuartetPiles cats={view.quartets[me]} />
         </div>
         {selectedCard && beingAsked && (
           <button
@@ -659,9 +665,10 @@ function PlayerBadge({ name, count, active }: { name: string; count: number; act
 }
 
 /** Completed quartets, each a small stack of 4 cards laid one on another. */
-function QuartetPiles({ cats }: { cats: string[] }) {
+function QuartetPiles({ cats, column }: { cats: string[]; column?: "down" | "up" }) {
+  const layout = column === "down" ? "flex-col items-end" : column === "up" ? "flex-col-reverse items-end" : "min-w-16 flex-wrap justify-end";
   return (
-    <div className="flex min-w-16 shrink-0 flex-wrap justify-end gap-2">
+    <div className={`flex shrink-0 gap-1.5 ${layout}`}>
       {cats.map((id) => {
         const cat = getCategory(id);
         return (
