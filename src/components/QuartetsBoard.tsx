@@ -246,8 +246,11 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
             <Fan count={view.opponentCardCount} />
           )}
         </div>
-        <div className="flex items-start gap-2">
-          <QuartetPiles cats={view.quartets[other]} />
+        <div className="relative flex items-start gap-2">
+          {/* Their finished quartets: a column going down the side of the table */}
+          <div className="absolute top-full left-0 z-10 mt-2">
+            <QuartetPiles cats={view.quartets[other]} column="down" />
+          </div>
           <div className="flex flex-col gap-1">
             <IconButton label={muted ? "להפעיל צלילים" : "להשתיק צלילים"} onClick={toggleMute}>
               {muted ? "🔇" : "🔊"}
@@ -457,7 +460,11 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
       )}
 
       {/* ---- My side (bottom) ---- */}
-      <div className="flex flex-col gap-2">
+      <div className="relative flex flex-col gap-2">
+        {/* My finished quartets: a column going up the side, above my hand */}
+        <div className="absolute bottom-full left-0 z-10 mb-2">
+          <QuartetPiles cats={view.quartets[me]} column="up" />
+        </div>
         <div className="flex flex-wrap items-end justify-between gap-3 md:flex-nowrap">
           <div className="flex flex-col items-center gap-1.5">
             {myTurn && (
@@ -496,7 +503,6 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
               onLayDown={(catId) => act({ type: "layDown", categoryId: catId })}
             />
           </div>
-          <QuartetPiles cats={view.quartets[me]} />
         </div>
         {selectedCard && beingAsked && (
           <button
@@ -659,9 +665,10 @@ function PlayerBadge({ name, count, active }: { name: string; count: number; act
 }
 
 /** Completed quartets, each a small stack of 4 cards laid one on another. */
-function QuartetPiles({ cats }: { cats: string[] }) {
+function QuartetPiles({ cats, column }: { cats: string[]; column?: "down" | "up" }) {
+  const layout = column === "down" ? "flex-col items-end" : column === "up" ? "flex-col-reverse items-end" : "min-w-16 flex-wrap justify-end";
   return (
-    <div className="flex min-w-16 shrink-0 flex-wrap justify-end gap-2">
+    <div className={`flex shrink-0 gap-1.5 ${layout}`}>
       {cats.map((id) => {
         const cat = getCategory(id);
         return (
@@ -784,11 +791,13 @@ function speechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
 }
 
 // Hand layout (px). Cards in a group are stacked so only a strip of each
-// shows; pointing at (or tapping) a group spreads it out over its
-// neighbours without moving anything else on the table.
+// shows; pointing at (or tapping) a group opens it like a fan in your hand,
+// and the neighbouring groups slide aside to make room (nothing overlaps).
 const HAND_CARD_W = 96;
 const HAND_STEP = 26; // visible strip of a stacked card
-const HAND_SPREAD = HAND_CARD_W + 6 - HAND_STEP; // extra shift per card when spread
+const HAND_OPEN_MAX = HAND_CARD_W + 6; // a fully opened card, side by side
+const HAND_OPEN_MIN = 64; // enough to read every card even on a tight table
+const HAND_GAP = 16;
 
 function HandRow({
   groups,
@@ -810,7 +819,7 @@ function HandRow({
   const [open, setOpen] = useState<string | null>(null);
   const outer = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
-  const [scale, setScale] = useState(1);
+  const [avail, setAvail] = useState(0);
 
   // Never wrap to a second row on a computer: shrink the whole hand instead.
   useLayoutEffect(() => {
@@ -819,21 +828,29 @@ function HandRow({
     if (!o || !i) return;
     const fit = () => {
       const wide = window.matchMedia("(min-width: 768px)").matches;
-      setScale(wide ? Math.min(1, o.clientWidth / Math.max(1, i.scrollWidth)) : 1);
+      setAvail(wide ? o.clientWidth : 0);
     };
     fit();
     const ro = new ResizeObserver(fit);
     ro.observe(o);
-    ro.observe(i);
     return () => ro.disconnect();
   }, []);
+
+  // The scale is worked out from the folded hand only, so opening a group
+  // never makes the whole hand zoom in and out.
+  const folded = groups.reduce((w, [, cards]) => w + HAND_CARD_W + (cards.length - 1) * HAND_STEP, 0) + HAND_GAP * Math.max(0, groups.length - 1);
+  // Keep enough room to open the biggest group without pushing past the edges.
+  const reserve = Math.max(0, ...groups.map(([, cards]) => (cards.length - 1) * (HAND_OPEN_MIN - HAND_STEP)));
+  const scale = avail > 0 ? Math.min(1, avail / Math.max(1, folded + reserve)) : 1;
+  const room = avail > 0 ? avail / scale - folded : Infinity; // spare width for opening a group
+  const openStep = (n: number) => (n < 2 ? HAND_STEP : Math.max(HAND_OPEN_MIN, Math.min(HAND_OPEN_MAX, HAND_STEP + room / (n - 1))));
 
   return (
     <div ref={outer} className="flex justify-center">
       <div
         ref={inner}
-        className="flex flex-wrap items-end justify-center gap-x-4 gap-y-3 pt-3 md:flex-nowrap"
-        style={{ transform: scale < 1 ? `scale(${scale})` : undefined, transformOrigin: "center bottom" }}
+        className="flex flex-wrap items-end justify-center gap-y-3 pt-3 md:flex-nowrap"
+        style={{ columnGap: HAND_GAP, transform: scale < 1 ? `scale(${scale})` : undefined, transformOrigin: "center bottom" }}
       >
         {groups.map(([catId, cards]) => {
           const cat = getCategory(catId);
@@ -849,8 +866,8 @@ function HandRow({
                 {cards.map((c, i) => {
                   const selected = selectedCard === c.id;
                   const mid = (cards.length - 1) / 2;
-                  const tilt = spread ? (i - mid) * 3 : (i - mid) * 4;
-                  const shift = spread ? -(i - mid) * HAND_SPREAD : 0; // RTL: later cards sit to the left
+                  const tilt = spread ? (i - mid) * 2 : (i - mid) * 4;
+                  const step = spread ? openStep(cards.length) : HAND_STEP;
                   return (
                     <button
                       key={c.id}
@@ -860,11 +877,11 @@ function HandRow({
                       // spreads / folds the group (for touch screens).
                       onClick={() => (canGive ? onSelect(c.id) : setOpen((o) => (o === catId ? null : catId)))}
                       style={{
-                        marginInlineStart: i > 0 ? HAND_STEP - HAND_CARD_W : 0,
-                        transform: `translateX(${shift}px) rotate(${-tilt}deg) translateY(${selected ? -18 : 0}px)`,
+                        marginInlineStart: i > 0 ? step - HAND_CARD_W : 0,
+                        transform: `translateY(${selected ? -18 : spread ? -8 : 0}px) rotate(${-tilt}deg)`,
                         zIndex: selected ? 30 : i,
                       }}
-                      className={`relative rounded-lg transition-transform duration-200 ${
+                      className={`relative rounded-lg transition-[margin,transform] duration-200 ease-out ${
                         selected ? "ring-4 ring-amber-300" : freshCard === c.id ? "ring-4 ring-lime-300" : ""
                       } ${canGive ? "cursor-pointer" : "cursor-default"}`}
                       aria-label={c.name}
