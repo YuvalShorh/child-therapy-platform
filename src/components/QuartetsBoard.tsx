@@ -12,6 +12,7 @@ import {
   opponentOf,
 } from "@/lib/quartets/engine";
 import type { Credential } from "@/lib/participant-types";
+import { FlightPath, IconButton, playCardSound } from "./card-table";
 import { SettingsSlot } from "./TherapistMenu";
 
 type Props = {
@@ -716,83 +717,11 @@ function QuartetPiles({ cats, column }: { cats: string[]; column?: "down" | "up"
 type Flight = { id: number; from: { x: number; y: number }; to: { x: number; y: number }; cardId: string | null };
 
 function FlyingCard({ flight, onDone }: { flight: Flight; onDone: () => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const done = useRef(onDone);
-  useLayoutEffect(() => {
-    done.current = onDone;
-  });
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const dx = flight.to.x - flight.from.x;
-    const dy = flight.to.y - flight.from.y;
-    const anim = el.animate(
-      [
-        { transform: "translate(-50%, -50%) scale(1) rotate(0deg)", opacity: 1 },
-        { transform: `translate(calc(-50% + ${dx * 0.5}px), calc(-50% + ${dy * 0.5 - 40}px)) scale(1.25) rotate(-8deg)`, opacity: 1 },
-        { transform: `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px)) scale(0.9) rotate(0deg)`, opacity: 0.2 },
-      ],
-      { duration: 900, easing: "ease-in-out" },
-    );
-    anim.onfinish = () => done.current();
-    return () => anim.cancel();
-  }, [flight]);
   return (
-    <div ref={ref} className="absolute" style={{ left: flight.from.x, top: flight.from.y, transform: "translate(-50%, -50%)" }}>
+    <FlightPath from={flight.from} to={flight.to} onDone={onDone}>
       {flight.cardId ? <CardFace card={getCard(flight.cardId)} /> : <CardBack />}
-    </div>
+    </FlightPath>
   );
-}
-
-function IconButton({
-  label,
-  onClick,
-  active,
-  children,
-}: {
-  label: string;
-  onClick: () => void;
-  active?: boolean;
-  children: React.ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={label}
-      title={label}
-      className={`flex h-9 w-9 items-center justify-center rounded-full text-lg shadow transition hover:scale-110 ${
-        active ? "bg-white text-gray-900" : "bg-black/25"
-      }`}
-    >
-      {children}
-    </button>
-  );
-}
-
-/** A soft "card swish", made on the fly so there is no sound file to load. */
-let audioCtx: AudioContext | null = null;
-function playCardSound() {
-  try {
-    audioCtx ??= new AudioContext();
-    const ctx = audioCtx;
-    const len = Math.floor(ctx.sampleRate * 0.18);
-    const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len) ** 2;
-    const src = ctx.createBufferSource();
-    src.buffer = buffer;
-    const filter = ctx.createBiquadFilter();
-    filter.type = "bandpass";
-    filter.frequency.setValueAtTime(2500, ctx.currentTime);
-    filter.frequency.exponentialRampToValueAtTime(900, ctx.currentTime + 0.18);
-    const gain = ctx.createGain();
-    gain.gain.value = 0.25;
-    src.connect(filter).connect(gain).connect(ctx.destination);
-    src.start();
-  } catch {
-    // No sound available; the game works the same.
-  }
 }
 
 // Minimal typing for the browser's speech recognition (not in TS's DOM lib).

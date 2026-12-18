@@ -1,11 +1,12 @@
 // Shared between server and browser (no secrets here).
 
 /** What fills the screen: just the cameras, or one of the games. */
-export type Activity = "video" | "quartets";
+export type Activity = "video" | "quartets" | "colors";
 
 export const ACTIVITIES: { id: Activity; label: string; icon: string }[] = [
   { id: "video", label: "רק מצלמות", icon: "🎥" },
   { id: "quartets", label: "רביעיות", icon: "🃏" },
+  { id: "colors", label: "צבעוני", icon: "🌈" },
 ];
 
 export function isActivity(v: unknown): v is Activity {

@@ -1,5 +1,6 @@
 import "server-only";
 import { after } from "next/server";
+import { type ColorsState, newColorsGame, upgradeColors } from "@/lib/colors/engine";
 import { type GameState, newGame, upgradeState } from "@/lib/quartets/engine";
 import { DEFAULT_ROOM, type RoomState, isActivity } from "@/lib/room-types";
 import { createAdminClient } from "@/lib/supabase/server";
@@ -13,7 +14,7 @@ export function channelName(sessionId: string) {
  * the meeting itself (what is on screen, the clock) and each game's own state,
  * so switching to cameras and back continues the game where it stopped.
  */
-export type Stored = { room: RoomState; quartets: GameState };
+export type Stored = { room: RoomState; quartets: GameState; colors?: ColorsState };
 
 type Row = { stored: Stored; version: number };
 
@@ -23,7 +24,7 @@ function upgradeStored(raw: unknown): Stored {
   if (o && typeof o === "object" && "room" in o) {
     const room = { ...DEFAULT_ROOM, ...(o.room as Partial<RoomState>) };
     if (!isActivity(room.activity)) room.activity = "video";
-    return { room, quartets: upgradeState(o.quartets) };
+    return { room, quartets: upgradeState(o.quartets), colors: o.colors ? upgradeColors(o.colors) : undefined };
   }
   return { room: { ...DEFAULT_ROOM }, quartets: upgradeState(raw) };
 }
@@ -54,6 +55,23 @@ export async function getStored(sessionId: string): Promise<Stored> {
 
 export async function getGame(sessionId: string): Promise<GameState> {
   return (await getStored(sessionId)).quartets;
+}
+
+/** "צבעוני" is dealt the first time it is opened. */
+export async function getColors(sessionId: string): Promise<ColorsState> {
+  return (await getStored(sessionId)).colors ?? (await updateColors(sessionId, (s) => s));
+}
+
+export async function updateColors(
+  sessionId: string,
+  change: (state: ColorsState) => ColorsState,
+): Promise<ColorsState> {
+  const next = await update(sessionId, "game", (s) => {
+    const cur = s.colors ?? newColorsGame();
+    const colors = change(cur);
+    return colors === s.colors ? s : { ...s, colors };
+  });
+  return next.colors!;
 }
 
 export async function getRoom(sessionId: string): Promise<RoomState> {
