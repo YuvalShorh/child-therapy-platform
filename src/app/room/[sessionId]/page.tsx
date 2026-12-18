@@ -17,7 +17,7 @@ export default async function TherapistRoom({ params }: PageProps<"/room/[sessio
   return (
     <Room
       sessionId={data.id}
-      names={{ therapist: "המטפל/ת", child: data.child_nickname || "הילד/ה" }}
+      names={{ therapist: "המטפל/ת", child: data.child_nickname || "מטופל/ת" }}
     />
   );
 }

@@ -57,7 +57,7 @@ export default async function Dashboard({ searchParams }: PageProps<"/dashboard"
         className="flex flex-col gap-3 rounded-2xl bg-white p-5 shadow-sm sm:flex-row sm:items-end"
       >
         <label className="flex flex-1 flex-col gap-1">
-          <span className="font-medium">כינוי לילד/ה (לא חובה)</span>
+          <span className="font-medium">כינוי למטופל/ת (לא חובה)</span>
           <input
             name="nickname"
             maxLength={40}

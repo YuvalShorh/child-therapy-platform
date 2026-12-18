@@ -42,6 +42,16 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
   const [checkResult, setCheckResult] = useState<{ cardId: string; has: boolean } | null>(null);
   const [checkSeq, setCheckSeq] = useState(0);
   const [pickerCat, setPickerCat] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  // Sound on/off is remembered on this device.
+  const [muted, setMuted] = useState(() => typeof window !== "undefined" && localStorage.getItem("quartets-muted") === "1");
+  const mutedRef = useRef(muted);
+  const toggleMute = () => {
+    const m = !mutedRef.current;
+    mutedRef.current = m;
+    setMuted(m);
+    localStorage.setItem("quartets-muted", m ? "1" : "0");
+  };
 
   const call = useCallback(
     async (body: Record<string, unknown>) => {
@@ -158,6 +168,7 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
     if (!board || !a || !b) return;
     const center = (r: DOMRect) => ({ x: r.left + r.width / 2 - board.left, y: r.top + r.height / 2 - board.top });
     const id = view.seq;
+    if (!mutedRef.current) playCardSound();
     setFlights((f) => [...f, { id, from: center(a), to: center(b), cardId }]);
   }, [view]);
 
@@ -179,6 +190,10 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
   const childSaidNo = me === "therapist" && view.detectLies && myTurn && view.answer === "no";
   const lie = view.lieCheck ?? (childSaidNo && checkResult && checkSeq === view.seq ? checkResult : null);
 
+  const opponentLabel = names[other];
+  const iAmAskedAndCanSayNo = beingAsked && view.answer !== "no";
+  const pointAtDeck = myTurn && view.answer === "no" && canDraw;
+
   return (
     <div
       ref={boardRef}
@@ -186,10 +201,10 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
     >
       {/* ---- The other player's side (top) ---- */}
       <div className="flex items-start justify-between gap-3">
-        <PlayerBadge name={names[other]} count={view.quartets[other].length} active={view.turn === other && playing} />
+        <PlayerBadge name={opponentLabel} count={view.quartets[other].length} active={view.turn === other && playing} />
         <div ref={oppHandRef} className="flex min-w-0 flex-1 justify-center">
           {view.opponentHand ? (
-            <div className="flex flex-wrap justify-center gap-1 rounded-lg bg-white/15 p-1" title="הקלפים של הילד/ה (רק את/ה רואה)">
+            <div className="flex flex-wrap justify-center gap-1 rounded-lg bg-white/15 p-1" title="הקלפים של המטופל/ת (רק את/ה רואה)">
               {view.opponentHand.map((id) => (
                 <CardFace key={id} card={getCard(id)} tiny />
               ))}
@@ -198,100 +213,155 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
             <Fan count={view.opponentCardCount} />
           )}
         </div>
-        <QuartetPiles cats={view.quartets[other]} />
-      </div>
-
-      {/* ---- Middle of the table: the pile + what is happening now ---- */}
-      <div className="flex flex-1 items-center gap-3">
-        <button
-          ref={deckRef}
-          type="button"
-          disabled={!canDraw || busy}
-          onClick={() => act({ type: "draw" })}
-          className={`relative flex shrink-0 flex-col items-center gap-1 rounded-xl p-2 transition ${
-            canDraw ? "cursor-pointer hover:-translate-y-1" : "cursor-default"
-          } ${deckGlows ? "animate-pulse ring-4 ring-amber-300" : ""}`}
-          aria-label="לשלוף קלף מהקופה"
-        >
-          {view.deckCount > 0 ? (
-            <div className="relative">
-              {view.deckCount > 2 && <div className="absolute top-1.5 left-1.5"><CardBack /></div>}
-              {view.deckCount > 1 && <div className="absolute top-0.5 left-0.5"><CardBack /></div>}
-              <div className="relative"><CardBack /></div>
-            </div>
-          ) : (
-            <div className="h-28 w-20 rounded-md border-2 border-dashed border-white/40" />
-          )}
-          <span className={deckGlows ? "text-sm font-bold text-amber-200" : "text-xs text-white/80"}>
-            {deckGlows ? "👆 לחץ/י כאן לשלוף" : `קופה (${view.deckCount})${canDraw ? " · לחץ/י לשלוף" : ""}`}
-          </span>
-        </button>
-
-        <div className="flex min-w-0 flex-1 flex-col justify-center gap-2 rounded-2xl bg-white/95 p-3 text-center text-gray-800 shadow">
-          <Status view={view} names={names} me={me} />
-
-          {/* Buttons for whoever is asking */}
-          {myTurn && (
-            <div className="flex flex-wrap justify-center gap-2">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setPicker((p) => (p === "show" ? null : "show"))}
-                className="rounded-full border border-sky-500 px-3 py-1.5 text-sm text-sky-700 hover:bg-sky-50"
-              >
-                📝 להראות על המסך מה ביקשתי
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => act({ type: "endTurn" })}
-                className="rounded-full bg-gray-700 px-4 py-1.5 text-sm font-semibold text-white hover:bg-gray-800"
-              >
-                לסיים את התור ⬅️
-              </button>
-            </div>
-          )}
-
-          {/* Therapist only: was the child's "אין לי" true? */}
-          {childSaidNo && (
-            <div className="self-center rounded-xl border border-dashed border-purple-400 bg-white px-3 py-1 text-sm">
-              {lie ? (
-                lie.has ? (
-                  <span className="font-bold text-purple-800">
-                    🤫 רק את/ה רואה: ל{names[other]} יש את {getCard(lie.cardId).name} {getCard(lie.cardId).emoji}
-                  </span>
-                ) : (
-                  <span className="text-purple-800">✔️ נכון, אין ל{names[other]} {getCard(lie.cardId).name}</span>
-                )
-              ) : (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => setPicker((p) => (p === "check" ? null : "check"))}
-                  className="text-purple-800 underline"
-                >
-                  🤫 לבדוק בשקט אם באמת אין ל{names[other]}
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Buttons for whoever is being asked */}
-          {beingAsked && view.answer !== "no" && (
-            <div className="flex flex-wrap justify-center gap-2">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => act({ type: "no" })}
-                className="rounded-full bg-rose-500 px-5 py-2 text-lg font-bold text-white shadow hover:bg-rose-600"
-              >
-                אין לי! קח/י מהקופה 🙅
-              </button>
-            </div>
-          )}
-          {error && <div className="text-sm text-red-600">{error}</div>}
+        <div className="flex items-start gap-2">
+          <QuartetPiles cats={view.quartets[other]} />
+          <div className="flex flex-col gap-1">
+            <IconButton label={muted ? "להפעיל צלילים" : "להשתיק צלילים"} onClick={toggleMute}>
+              {muted ? "🔇" : "🔊"}
+            </IconButton>
+            {me === "therapist" && (
+              <IconButton label="הגדרות" onClick={() => setSettingsOpen((o) => !o)} active={settingsOpen}>
+                ⚙️
+              </IconButton>
+            )}
+          </div>
         </div>
       </div>
+
+      {/* Therapist settings (gear) */}
+      {me === "therapist" && settingsOpen && (
+        <div className="absolute top-14 left-3 z-40 flex w-72 flex-col gap-2 rounded-xl bg-white p-3 text-sm text-gray-800 shadow-xl">
+          <label className="flex cursor-pointer items-center gap-2">
+            <input
+              type="checkbox"
+              checked={view.showChildHand}
+              disabled={busy}
+              onChange={(e) => act({ type: "showChildHand", value: e.target.checked })}
+            />
+            לראות את הקלפים של {names.child}
+          </label>
+          <label className="flex cursor-pointer items-center gap-2">
+            <input
+              type="checkbox"
+              checked={view.detectLies}
+              disabled={busy}
+              onChange={(e) => act({ type: "detectLies", value: e.target.checked })}
+            />
+            לגלות אם {names.child} אומר/ת &quot;אין לי&quot; כשיש
+          </label>
+          {beingAsked && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => act({ type: "endTurn" })}
+              className="rounded-full border border-gray-300 px-3 py-1 hover:bg-gray-50"
+            >
+              להעביר את התור אליי
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setSettingsOpen(false);
+              send({ op: "new" });
+            }}
+            className="rounded-full border border-amber-500 px-3 py-1 text-amber-700 hover:bg-amber-50"
+          >
+            חלוקה מחדש
+          </button>
+        </div>
+      )}
+
+      {/* ---- Middle of the table: just the pile, and small signs around it ---- */}
+      <div className="flex flex-1 items-center justify-center gap-4">
+        {/* What the asker showed on screen (optional helper) */}
+        {view.request && playing && (
+          <div className="flex flex-col items-center gap-1" title="הקלף שביקשו">
+            <div className="rounded-lg ring-4 ring-sky-300">
+              <CardFace card={getCard(view.request)} tiny />
+            </div>
+            <span className="text-lg">❓</span>
+          </div>
+        )}
+
+        <div className="relative">
+          {pointAtDeck && (
+            <span className="absolute -top-9 left-1/2 -translate-x-1/2 animate-bounce text-3xl" aria-hidden>
+              👇
+            </span>
+          )}
+          <button
+            ref={deckRef}
+            type="button"
+            disabled={!canDraw || busy}
+            onClick={() => act({ type: "draw" })}
+            className={`relative block rounded-xl p-2 transition ${canDraw ? "cursor-pointer hover:-translate-y-1" : "cursor-default"} ${
+              deckGlows ? "animate-pulse ring-4 ring-amber-300" : ""
+            }`}
+            aria-label="לשלוף קלף מהקופה"
+            title={`קופה (${view.deckCount})`}
+          >
+            {view.deckCount > 0 ? (
+              <div className="relative">
+                {view.deckCount > 2 && <div className="absolute top-1.5 left-1.5"><CardBack big /></div>}
+                {view.deckCount > 1 && <div className="absolute top-0.5 left-0.5"><CardBack big /></div>}
+                <div className="relative"><CardBack big /></div>
+              </div>
+            ) : (
+              <div className="h-36 w-24 rounded-md border-2 border-dashed border-white/40" />
+            )}
+            <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 rounded-full bg-black/40 px-2 text-xs">
+              {view.deckCount}
+            </span>
+          </button>
+        </div>
+
+        {/* "I don't have it": a small sign by the pile, for whoever was asked */}
+        {iAmAskedAndCanSayNo && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => act({ type: "no" })}
+            className="flex flex-col items-center gap-0.5 rounded-full transition hover:scale-110"
+            aria-label="אין לי, קח/י מהקופה"
+            title="אין לי, קח/י מהקופה"
+          >
+            <span className="flex h-12 w-12 items-center justify-center rounded-full bg-rose-500 text-2xl shadow-lg ring-2 ring-white/70">
+              🙅
+            </span>
+            <span className="text-xs text-white/90">אין לי</span>
+          </button>
+        )}
+        {beingAsked && view.answer === "no" && (
+          <span className="flex h-12 w-12 items-center justify-center rounded-full bg-rose-500/60 text-2xl" title="אמרת אין לי">
+            🙅
+          </span>
+        )}
+
+        {/* Therapist only: was the child's "אין לי" true? */}
+        {childSaidNo && (
+          <div className="max-w-48 rounded-xl bg-white/95 px-2 py-1 text-center text-xs text-purple-800 shadow">
+            {lie ? (
+              lie.has ? (
+                <b>🤫 יש ל{opponentLabel} {getCard(lie.cardId).name} {getCard(lie.cardId).emoji}</b>
+              ) : (
+                <span>✔️ נכון, אין ל{opponentLabel} {getCard(lie.cardId).name}</span>
+              )
+            ) : (
+              <button type="button" disabled={busy} onClick={() => setPicker((p) => (p === "check" ? null : "check"))} className="underline">
+                🤫 לבדוק בשקט
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {error && (
+        <div className="absolute top-3 left-1/2 z-40 -translate-x-1/2 rounded-full bg-white px-3 py-1 text-sm text-red-600 shadow">
+          {error}
+        </div>
+      )}
 
       {/* Picker: show on screen which card I asked for (helps young kids),
           or (therapist) quietly check what the child holds */}
@@ -340,13 +410,20 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
 
       {/* ---- My side (bottom) ---- */}
       <div className="flex flex-col gap-2">
-        {beingAsked && !selectedCard && (
-          <div className="text-center text-sm text-white/90">
-            יש לך את הקלף שביקשו? לחץ/י עליו ואז על &quot;להעביר&quot;
-          </div>
-        )}
         <div className="flex flex-wrap items-end justify-between gap-3 md:flex-nowrap">
-          <PlayerBadge name="את/ה" count={view.quartets[me].length} active={myTurn} />
+          <div className="flex flex-col items-center gap-1.5">
+            {myTurn && (
+              <div className="flex gap-1.5">
+                <IconButton label="להראות על המסך מה ביקשתי" onClick={() => setPicker((p) => (p === "show" ? null : "show"))} active={picker === "show"}>
+                  📝
+                </IconButton>
+                <IconButton label="לסיים את התור" onClick={() => act({ type: "endTurn" })}>
+                  ⏭️
+                </IconButton>
+              </div>
+            )}
+            <PlayerBadge name="את/ה" count={view.quartets[me].length} active={myTurn} />
+          </div>
           {/* My hand: a fan per quartet group, a clear gap between groups */}
           <div
             ref={myHandRef}
@@ -382,7 +459,7 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
                     className="rounded-full px-2 py-0.5 text-xs font-bold text-white shadow"
                     style={{ backgroundColor: cat.color }}
                   >
-                    {cat.name} · {cards.length} מתוך 4
+                    {cat.name} · {cards.length}/4
                   </span>
                   {cards.length === 4 && playing && (
                     <button
@@ -397,11 +474,6 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
                 </div>
               );
             })}
-            {view.myHand.length === 0 && playing && (
-              <span className="text-white/80">
-                אין לך קלפים כרגע{view.deckCount > 0 ? " · אפשר לשלוף מהקופה" : ""}
-              </span>
-            )}
           </div>
           <QuartetPiles cats={view.quartets[me]} />
         </div>
@@ -410,58 +482,42 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
             type="button"
             disabled={busy}
             onClick={() => act({ type: "give", cardId: selectedCard })}
-            className="self-center rounded-full bg-amber-400 px-6 py-2 text-lg font-bold text-amber-950 shadow hover:bg-amber-300"
+            className="self-center rounded-full bg-amber-400 px-5 py-1.5 font-bold text-amber-950 shadow hover:bg-amber-300"
           >
-            להעביר את {getCard(selectedCard).name} {getCard(selectedCard).emoji} ל{names[other]} ✋
+            להעביר {getCard(selectedCard).emoji} ✋
           </button>
         )}
       </div>
 
-      {/* Therapist tools / new game */}
-      <div className="flex flex-wrap items-center justify-center gap-2 border-t border-white/20 pt-2 text-sm text-white/90">
-        {me === "therapist" && (
-          <>
-            <label className="flex cursor-pointer items-center gap-1">
-              <input
-                type="checkbox"
-                checked={view.showChildHand}
-                disabled={busy}
-                onChange={(e) => act({ type: "showChildHand", value: e.target.checked })}
-              />
-              לראות את הקלפים של {names.child}
-            </label>
-            <label className="flex cursor-pointer items-center gap-1">
-              <input
-                type="checkbox"
-                checked={view.detectLies}
-                disabled={busy}
-                onChange={(e) => act({ type: "detectLies", value: e.target.checked })}
-              />
-              לגלות אם {names.child} אומר/ת &quot;אין לי&quot; כשיש
-            </label>
-            {beingAsked && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => act({ type: "endTurn" })}
-                className="rounded-full border border-white/50 px-3 py-1 hover:bg-white/10"
-              >
-                להעביר את התור אליי
-              </button>
-            )}
-          </>
-        )}
-        {(view.status === "finished" || me === "therapist") && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => send({ op: "new" })}
-            className="rounded-full border border-amber-300 px-4 py-1 text-amber-200 hover:bg-white/10"
-          >
-            {view.status === "finished" ? "משחק חדש" : "חלוקה מחדש"}
-          </button>
-        )}
-      </div>
+      {/* End of game */}
+      {view.status === "finished" && (
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/40 p-4">
+          <div className="flex max-w-md flex-col items-center gap-3 rounded-3xl bg-white p-6 text-center text-gray-900 shadow-2xl">
+            <div className="text-5xl">{view.winner === me ? "🏆" : view.winner === "tie" ? "🤝" : "👏"}</div>
+            <div className="text-2xl font-bold">
+              {view.winner === "tie" ? "תיקו!" : view.winner === me ? "ניצחת!" : `${opponentLabel} ניצח/ה!`}
+            </div>
+            <div className="flex flex-wrap justify-center gap-6">
+              {[me, other].map((p) => (
+                <div key={p} className="flex flex-col items-center gap-1 rounded-2xl bg-emerald-700 p-3 text-white">
+                  <span className="font-bold">
+                    {p === me ? "את/ה" : opponentLabel}: {view.quartets[p].length}
+                  </span>
+                  <QuartetPiles cats={view.quartets[p]} />
+                </div>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => send({ op: "new" })}
+              className="rounded-full bg-amber-400 px-6 py-2 text-lg font-bold text-amber-950 shadow hover:bg-amber-300"
+            >
+              משחק חדש 🃏
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Cards in flight */}
       <div className="pointer-events-none absolute inset-0 z-30">
@@ -473,47 +529,6 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
   );
 }
 
-function Status({ view, names, me }: { view: PlayerView; names: Record<PlayerId, string>; me: PlayerId }) {
-  const other = opponentOf(me);
-  const last = lastMove(view.log, me, names);
-
-  let headline: string;
-  let tone = "text-gray-700";
-  if (view.status === "finished") {
-    headline =
-      view.winner === "tie" ? "תיקו! 🤝" : view.winner === me ? "ניצחת! 🎉" : `${names[view.winner!]} ניצח/ה! 👏`;
-    tone = "text-purple-800";
-  } else if (view.turn === me) {
-    tone = "text-green-800";
-    headline =
-      view.answer === "no"
-        ? `${names[other]} אמר/ה: אין לי! לחץ/י על הקופה כדי לשלוף, ואז התור עובר 👈`
-        : view.answer === "gave"
-          ? `קיבלת קלף! ✋ אפשר לשאול שוב`
-          : `התור שלך! שאל/י בקול: "יש לך...?" 🗣️`;
-  } else {
-    headline =
-      view.answer === "no"
-        ? `אמרת "אין לי". ${names[other]} שולף/ת מהקופה`
-        : `${names[other]} שואל/ת אותך… תקשיב/י 👂`;
-  }
-
-  return (
-    <div className="flex flex-col items-center gap-1">
-      <div className={`text-lg font-bold ${tone}`}>{headline}</div>
-      {view.request && view.status === "playing" && (
-        <div className="flex items-center gap-2 rounded-2xl bg-white px-3 py-1 shadow">
-          <span className="text-sm">
-            {view.turn === me ? "ביקשת:" : `${names[other]} מבקש/ת:`}
-          </span>
-          <CardFace card={getCard(view.request)} tiny />
-        </div>
-      )}
-      {last && <div className="text-sm text-gray-600">{last}</div>}
-    </div>
-  );
-}
-
 /** The card that just arrived in my hand (handed to me or drawn by me). */
 function freshCardForMe(log: LogEntry[], me: PlayerId): string | null {
   const e = [...log].reverse().find((x) => x.kind !== "turn");
@@ -521,28 +536,6 @@ function freshCardForMe(log: LogEntry[], me: PlayerId): string | null {
   if (e.kind === "give" && e.by !== me) return e.cardId;
   if (e.kind === "draw" && e.by === me) return e.cardId ?? null;
   return null;
-}
-
-function lastMove(log: LogEntry[], me: PlayerId, names: Record<PlayerId, string>): string | null {
-  const name = (p: PlayerId) => (p === me ? "את/ה" : names[p]);
-  const e = [...log].reverse().find((x) => x.kind !== "request" && x.kind !== "no" && x.kind !== "finished");
-  if (!e) return null;
-  switch (e.kind) {
-    case "give": {
-      const c = getCard(e.cardId);
-      return `${name(e.by)} מסר/ה ${c.name} ${c.emoji}`;
-    }
-    case "draw":
-      return e.cardId && e.by === me
-        ? `שלפת מהקופה: ${getCard(e.cardId).name} ${getCard(e.cardId).emoji}`
-        : `${name(e.by)} שלף/ה קלף מהקופה`;
-    case "quartet":
-      return `${name(e.by)} הניח/ה רביעייה: ${getCategory(e.categoryId).name} 🎉`;
-    case "turn":
-      return e.to === me ? "עכשיו התור שלך" : `עכשיו התור של ${names[e.to]}`;
-    default:
-      return null;
-  }
 }
 
 function groupByCategory(hand: string[]) {
@@ -595,10 +588,10 @@ function CardFace({ card, tiny }: { card: CardT; tiny?: boolean }) {
   );
 }
 
-function CardBack({ small }: { small?: boolean }) {
+function CardBack({ small, big }: { small?: boolean; big?: boolean }) {
   return (
     <div
-      className={`${small ? "h-16 w-11" : "h-28 w-20"} rounded-md border-2 border-white bg-gradient-to-br from-amber-400 to-orange-500 shadow-md`}
+      className={`${small ? "h-16 w-11" : big ? "h-32 w-[5.5rem] lg:h-36 lg:w-24" : "h-28 w-20"} rounded-md border-2 border-white bg-gradient-to-br from-amber-400 to-orange-500 shadow-md`}
     >
       <div className="m-1 h-[calc(100%-0.5rem)] rounded-sm border border-white/60 bg-[radial-gradient(circle,rgba(255,255,255,0.35)_1px,transparent_1px)] bg-[length:6px_6px]" />
     </div>
@@ -696,4 +689,55 @@ function FlyingCard({ flight, onDone }: { flight: Flight; onDone: () => void }) 
       {flight.cardId ? <CardFace card={getCard(flight.cardId)} /> : <CardBack />}
     </div>
   );
+}
+
+function IconButton({
+  label,
+  onClick,
+  active,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  active?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className={`flex h-9 w-9 items-center justify-center rounded-full text-lg shadow transition hover:scale-110 ${
+        active ? "bg-white text-gray-900" : "bg-black/25"
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** A soft "card swish", made on the fly so there is no sound file to load. */
+let audioCtx: AudioContext | null = null;
+function playCardSound() {
+  try {
+    audioCtx ??= new AudioContext();
+    const ctx = audioCtx;
+    const len = Math.floor(ctx.sampleRate * 0.18);
+    const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len) ** 2;
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.setValueAtTime(2500, ctx.currentTime);
+    filter.frequency.exponentialRampToValueAtTime(900, ctx.currentTime + 0.18);
+    const gain = ctx.createGain();
+    gain.gain.value = 0.25;
+    src.connect(filter).connect(gain).connect(ctx.destination);
+    src.start();
+  } catch {
+    // No sound available; the game works the same.
+  }
 }

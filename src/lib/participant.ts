@@ -47,7 +47,7 @@ export async function resolveParticipant(cred: Credential): Promise<Participant 
     return {
       sessionId: data.id,
       role: "child",
-      displayName: data.child_nickname || "ילד/ה",
+      displayName: data.child_nickname || "מטופל/ת",
     };
   }
 
