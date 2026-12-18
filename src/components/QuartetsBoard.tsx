@@ -105,12 +105,27 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
       setPicker(null);
       setPickerCat(null);
     } catch (e) {
+      ownFlight.current = null;
+      refresh(); // undo anything shown ahead of the server
       setError(ERRORS[(e as Error).message] ?? "משהו השתבש, אפשר לנסות שוב");
     } finally {
       setBusy(false);
     }
   }
-  const act = (action: GameAction) => send({ op: "act", action });
+  // Answer the click at once (card flies, sound plays, the card leaves my
+  // hand); the server's reply then confirms it, or a refresh undoes it.
+  const act = (action: GameAction) => {
+    if (view && action.type === "give") {
+      ownFlight.current = "give";
+      launch(myHandRef, oppHandRef, action.cardId);
+      setView({ ...view, myHand: view.myHand.filter((id) => id !== action.cardId), opponentCardCount: view.opponentCardCount + 1 });
+    } else if (view && action.type === "draw") {
+      ownFlight.current = "draw";
+      launch(deckRef, myHandRef, null);
+      setView({ ...view, deckCount: Math.max(0, view.deckCount - 1) });
+    }
+    return send({ op: "act", action });
+  };
 
   async function check(cardId: string) {
     setBusy(true);
@@ -174,6 +189,22 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
   const oppHandRef = useRef<HTMLDivElement>(null);
   const [flights, setFlights] = useState<Flight[]>([]);
   const lastSeen = useRef<{ seq: number; key: string } | null>(null);
+  const ownFlight = useRef<"give" | "draw" | null>(null);
+  const flightId = useRef(0);
+
+  const launch = useCallback(
+    (from: RefObject<HTMLElement | null>, to: RefObject<HTMLElement | null>, cardId: string | null) => {
+      const board = boardRef.current?.getBoundingClientRect();
+      const a = from.current?.getBoundingClientRect();
+      const b = to.current?.getBoundingClientRect();
+      if (!board || !a || !b) return;
+      const center = (r: DOMRect) => ({ x: r.left + r.width / 2 - board.left, y: r.top + r.height / 2 - board.top });
+      const id = ++flightId.current;
+      if (!mutedRef.current) playCardSound();
+      setFlights((f) => [...f, { id, from: center(a), to: center(b), cardId }]);
+    },
+    [setFlights],
+  );
 
   useEffect(() => {
     if (!view) return;
@@ -195,15 +226,13 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
       to = e.by === me ? myHandRef : oppHandRef;
       cardId = e.by === me ? (e.cardId ?? null) : null;
     }
-    const board = boardRef.current?.getBoundingClientRect();
-    const a = from?.current?.getBoundingClientRect();
-    const b = to?.current?.getBoundingClientRect();
-    if (!board || !a || !b) return;
-    const center = (r: DOMRect) => ({ x: r.left + r.width / 2 - board.left, y: r.top + r.height / 2 - board.top });
-    const id = view.seq;
-    if (!mutedRef.current) playCardSound();
-    setFlights((f) => [...f, { id, from: center(a), to: center(b), cardId }]);
-  }, [view]);
+    // My own give / draw already flew the moment I clicked.
+    if ((e.kind === "give" || e.kind === "draw") && e.by === me && ownFlight.current === e.kind) {
+      ownFlight.current = null;
+      return;
+    }
+    if (from && to) launch(from, to, cardId);
+  }, [view, launch]);
 
 
   if (!view) {
@@ -790,14 +819,14 @@ function speechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
   return ((w.SpeechRecognition ?? w.webkitSpeechRecognition) as new () => SpeechRecognitionLike) ?? null;
 }
 
-// Hand layout (px). Cards in a group are stacked so only a strip of each
-// shows; pointing at (or tapping) a group opens it like a fan in your hand,
-// and the neighbouring groups slide aside to make room (nothing overlaps).
+// Hand layout (px): one fan, like cards held in a real hand. Cards are
+// sorted by quartet with a small gap between quartets. Pointing at (or
+// tapping) a card lifts and enlarges just that card; nothing else moves.
 const HAND_CARD_W = 96;
-const HAND_STEP = 26; // visible strip of a stacked card
-const HAND_OPEN_MAX = HAND_CARD_W + 6; // a fully opened card, side by side
-const HAND_OPEN_MIN = 64; // enough to read every card even on a tight table
-const HAND_GAP = 16;
+const HAND_STEP = 44; // visible part of each overlapped card
+const HAND_GROUP_GAP = 14;
+const HAND_MAX_TILT = 24; // degrees between the two ends of the fan
+const HAND_DIP = 10; // how much lower the ends sit than the middle
 
 function HandRow({
   groups,
@@ -816,72 +845,80 @@ function HandRow({
   canLayDown: boolean;
   onLayDown: (categoryId: string) => void;
 }) {
-  const [open, setOpen] = useState<string | null>(null);
+  const [peek, setPeek] = useState<string | null>(null);
   const outer = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
-  const [avail, setAvail] = useState(0);
+  const [scale, setScale] = useState(1);
 
-  // Never wrap to a second row on a computer: shrink the whole hand instead.
+  // Never wrap to a second row on a computer: shrink the whole fan instead.
+  // (Pointing at a card doesn't change the layout, so this never jumps.)
   useLayoutEffect(() => {
     const o = outer.current;
     const i = inner.current;
     if (!o || !i) return;
     const fit = () => {
       const wide = window.matchMedia("(min-width: 768px)").matches;
-      setAvail(wide ? o.clientWidth : 0);
+      setScale(wide ? Math.min(1, (o.clientWidth - 24) / Math.max(1, i.scrollWidth)) : 1);
     };
     fit();
     const ro = new ResizeObserver(fit);
     ro.observe(o);
+    ro.observe(i);
     return () => ro.disconnect();
   }, []);
 
-  // The scale is worked out from the folded hand only, so opening a group
-  // never makes the whole hand zoom in and out.
-  const folded = groups.reduce((w, [, cards]) => w + HAND_CARD_W + (cards.length - 1) * HAND_STEP, 0) + HAND_GAP * Math.max(0, groups.length - 1);
-  // Keep enough room to open the biggest group without pushing past the edges.
-  const reserve = Math.max(0, ...groups.map(([, cards]) => (cards.length - 1) * (HAND_OPEN_MIN - HAND_STEP)));
-  const scale = avail > 0 ? Math.min(1, avail / Math.max(1, folded + reserve)) : 1;
-  const room = avail > 0 ? avail / scale - folded : Infinity; // spare width for opening a group
-  const openStep = (n: number) => (n < 2 ? HAND_STEP : Math.max(HAND_OPEN_MIN, Math.min(HAND_OPEN_MAX, HAND_STEP + room / (n - 1))));
+  const total = groups.reduce((n, [, cards]) => n + cards.length, 0);
+  const mid = (total - 1) / 2;
+  const tiltPer = total > 1 ? Math.min(4, HAND_MAX_TILT / (total - 1)) : 0;
+  let k = 0; // position of the card in the whole fan
 
   return (
     <div ref={outer} className="flex justify-center">
       <div
         ref={inner}
-        className="flex flex-wrap items-end justify-center gap-y-3 pt-3 md:flex-nowrap"
-        style={{ columnGap: HAND_GAP, transform: scale < 1 ? `scale(${scale})` : undefined, transformOrigin: "center bottom" }}
+        className="flex flex-wrap items-end justify-center gap-y-4 pt-8 md:flex-nowrap"
+        style={{ columnGap: HAND_GROUP_GAP, transform: scale < 1 ? `scale(${scale})` : undefined, transformOrigin: "center bottom" }}
       >
         {groups.map(([catId, cards]) => {
           const cat = getCategory(catId);
-          const spread = open === catId || cards.some((c) => c.id === selectedCard);
           return (
-            <div
-              key={catId}
-              className={`relative flex shrink-0 flex-col items-center gap-1 ${spread ? "z-20" : ""}`}
-              onMouseEnter={() => setOpen(catId)}
-              onMouseLeave={() => setOpen((o) => (o === catId ? null : o))}
-            >
+            <div key={catId} className="relative flex shrink-0 flex-col items-center gap-2">
+              {cards.length === 4 && canLayDown && (
+                <button
+                  type="button"
+                  onClick={() => onLayDown(catId)}
+                  className="absolute -top-8 z-40 rounded-full bg-amber-400 px-3 py-1 text-sm font-bold whitespace-nowrap text-amber-950 shadow hover:bg-amber-300"
+                >
+                  להניח רביעייה ✨
+                </button>
+              )}
               <div className="flex">
                 {cards.map((c, i) => {
+                  const pos = k++ - mid; // negative = right end (RTL), positive = left end
                   const selected = selectedCard === c.id;
-                  const mid = (cards.length - 1) / 2;
-                  const tilt = spread ? (i - mid) * 2 : (i - mid) * 4;
-                  const step = spread ? openStep(cards.length) : HAND_STEP;
+                  const up = peek === c.id;
+                  const lift = selected ? -26 : up ? -30 : 0;
+                  const dip = mid > 0 ? HAND_DIP * (pos / mid) ** 2 : 0;
+                  const transform = up
+                    ? `translateY(${lift}px) scale(1.3)`
+                    : `translateY(${dip + lift}px) rotate(${-pos * tiltPer}deg)`;
                   return (
                     <button
                       key={c.id}
                       type="button"
                       aria-disabled={!canGive}
+                      onMouseEnter={() => setPeek(c.id)}
+                      onMouseLeave={() => setPeek((p) => (p === c.id ? null : p))}
                       // When asked: pick the card to hand over. Otherwise a tap
-                      // spreads / folds the group (for touch screens).
-                      onClick={() => (canGive ? onSelect(c.id) : setOpen((o) => (o === catId ? null : catId)))}
+                      // shows the card big (for touch screens).
+                      onClick={() => (canGive ? onSelect(c.id) : setPeek((p) => (p === c.id ? null : c.id)))}
                       style={{
-                        marginInlineStart: i > 0 ? step - HAND_CARD_W : 0,
-                        transform: `translateY(${selected ? -18 : spread ? -8 : 0}px) rotate(${-tilt}deg)`,
-                        zIndex: selected ? 30 : i,
+                        marginInlineStart: i > 0 ? HAND_STEP - HAND_CARD_W : 0,
+                        transform,
+                        transformOrigin: "center bottom",
+                        zIndex: up ? 50 : selected ? 40 : k,
                       }}
-                      className={`relative rounded-lg transition-[margin,transform] duration-200 ease-out ${
+                      className={`relative rounded-lg shadow-md transition-transform duration-150 ease-out ${
                         selected ? "ring-4 ring-amber-300" : freshCard === c.id ? "ring-4 ring-lime-300" : ""
                       } ${canGive ? "cursor-pointer" : "cursor-default"}`}
                       aria-label={c.name}
@@ -891,18 +928,9 @@ function HandRow({
                   );
                 })}
               </div>
-              <span className="rounded-full px-2 py-0.5 text-xs font-bold text-white shadow" style={{ backgroundColor: cat.color }}>
+              <span className="rounded-full px-2 py-0.5 text-xs font-bold whitespace-nowrap text-white shadow" style={{ backgroundColor: cat.color }}>
                 {cat.name} · {cards.length}/4
               </span>
-              {cards.length === 4 && canLayDown && (
-                <button
-                  type="button"
-                  onClick={() => onLayDown(catId)}
-                  className="rounded-full bg-amber-400 px-3 py-1 text-sm font-bold text-amber-950 shadow hover:bg-amber-300"
-                >
-                  להניח רביעייה ✨
-                </button>
-              )}
             </div>
           );
         })}
