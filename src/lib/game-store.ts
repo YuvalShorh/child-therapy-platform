@@ -1,13 +1,32 @@
 import "server-only";
 import { after } from "next/server";
 import { type GameState, newGame, upgradeState } from "@/lib/quartets/engine";
+import { DEFAULT_ROOM, type RoomState, isActivity } from "@/lib/room-types";
 import { createAdminClient } from "@/lib/supabase/server";
 
 export function channelName(sessionId: string) {
   return `session:${sessionId}`;
 }
 
-type Row = { state: GameState; version: number };
+/**
+ * Everything saved for one session, in game_states.state:
+ * the meeting itself (what is on screen, the clock) and each game's own state,
+ * so switching to cameras and back continues the game where it stopped.
+ */
+export type Stored = { room: RoomState; quartets: GameState };
+
+type Row = { stored: Stored; version: number };
+
+/** Older rows held only the quartets game. */
+function upgradeStored(raw: unknown): Stored {
+  const o = raw as Record<string, unknown> | null;
+  if (o && typeof o === "object" && "room" in o) {
+    const room = { ...DEFAULT_ROOM, ...(o.room as Partial<RoomState>) };
+    if (!isActivity(room.activity)) room.activity = "video";
+    return { room, quartets: upgradeState(o.quartets) };
+  }
+  return { room: { ...DEFAULT_ROOM }, quartets: upgradeState(raw) };
+}
 
 async function load(sessionId: string): Promise<Row> {
   const admin = createAdminClient();
@@ -17,34 +36,45 @@ async function load(sessionId: string): Promise<Row> {
     .eq("session_id", sessionId)
     .maybeSingle();
   if (error) throw error;
-  if (data) return { state: upgradeState(data.state), version: data.version as number };
+  if (data) return { stored: upgradeStored(data.state), version: data.version as number };
 
-  const state = newGame();
+  const stored: Stored = { room: { ...DEFAULT_ROOM }, quartets: newGame() };
   const { error: insertError } = await admin
     .from("game_states")
-    .insert({ session_id: sessionId, state, version: 1 });
+    .insert({ session_id: sessionId, state: stored, version: 1 });
   // Another request may have created it at the same moment: just re-read.
   if (insertError && insertError.code !== "23505") throw insertError;
   if (insertError) return load(sessionId);
-  return { state, version: 1 };
+  return { stored, version: 1 };
+}
+
+export async function getStored(sessionId: string): Promise<Stored> {
+  return (await load(sessionId)).stored;
 }
 
 export async function getGame(sessionId: string): Promise<GameState> {
-  return (await load(sessionId)).state;
+  return (await getStored(sessionId)).quartets;
+}
+
+export async function getRoom(sessionId: string): Promise<RoomState> {
+  return (await getStored(sessionId)).room;
 }
 
 /**
  * Apply a change with optimistic locking (compare-and-swap on `version`),
- * then tell both browsers to refetch their own view.
+ * then tell both browsers what changed so they refetch their own view.
+ * Returning the same object from `change` means "nothing to save".
  */
-export async function updateGame(
+async function update(
   sessionId: string,
-  change: (state: GameState) => GameState,
-): Promise<GameState> {
+  event: "game" | "room",
+  change: (stored: Stored) => Stored,
+): Promise<Stored> {
   const admin = createAdminClient();
   for (let attempt = 0; attempt < 5; attempt++) {
-    const { state, version } = await load(sessionId);
-    const next = change(state);
+    const { stored, version } = await load(sessionId);
+    const next = change(stored);
+    if (next === stored) return stored;
     const { data, error } = await admin
       .from("game_states")
       .update({ state: next, version: version + 1, updated_at: new Date().toISOString() })
@@ -56,20 +86,39 @@ export async function updateGame(
       // Tell the other screen once this reply is on its way, so the player
       // who clicked doesn't wait for the broadcast.
       const v = version + 1;
-      after(() => notify(sessionId, v));
+      after(() => notify(sessionId, event, v));
       return next;
     }
   }
   throw new Error("Game state is busy, please retry");
 }
 
-async function notify(sessionId: string, version: number) {
+export async function updateGame(
+  sessionId: string,
+  change: (state: GameState) => GameState,
+): Promise<GameState> {
+  const next = await update(sessionId, "game", (s) => ({ ...s, quartets: change(s.quartets) }));
+  return next.quartets;
+}
+
+export async function updateRoom(
+  sessionId: string,
+  change: (room: RoomState) => RoomState,
+): Promise<RoomState> {
+  const next = await update(sessionId, "room", (s) => {
+    const room = change(s.room);
+    return room === s.room ? s : { ...s, room };
+  });
+  return next.room;
+}
+
+async function notify(sessionId: string, event: "game" | "room", version: number) {
   // The broadcast carries no game data, only "something changed", so it is
   // safe on a public channel. Each browser then fetches its own private view.
   const admin = createAdminClient();
   const channel = admin.channel(channelName(sessionId));
   try {
-    await channel.httpSend("game", { version });
+    await channel.httpSend(event, { version });
   } catch (e) {
     console.error("realtime notify failed", e);
   } finally {

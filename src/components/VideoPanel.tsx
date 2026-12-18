@@ -16,7 +16,8 @@ import type { Credential } from "@/lib/participant-types";
 
 const MAX_AUTO_RETRIES = 3;
 
-export default function VideoPanel({ credential }: { credential: Credential }) {
+/** stage = cameras only (the other side fills the screen, me small in the corner, like Zoom). */
+export default function VideoPanel({ credential, stage = false }: { credential: Credential; stage?: boolean }) {
   const [conn, setConn] = useState<{ token: string; url: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Every attempt fetches a fresh token and mounts a brand-new room
@@ -110,7 +111,7 @@ export default function VideoPanel({ credential }: { credential: Credential }) {
     >
       <ConnectionBanner />
       <MediaStarter />
-      <Tiles />
+      <Tiles stage={stage} />
       <div className="flex justify-center gap-2" dir="ltr">
         <TrackToggle source={Track.Source.Microphone} showIcon>
           מיקרופון
@@ -124,7 +125,7 @@ export default function VideoPanel({ credential }: { credential: Credential }) {
   );
 }
 
-function Tiles() {
+function Tiles({ stage }: { stage: boolean }) {
   const tracks = useTracks([{ source: Track.Source.Camera, withPlaceholder: true }], {
     onlySubscribed: false,
   });
@@ -136,14 +137,29 @@ function Tiles() {
     [...remotes].reverse().find((t) => t.publication && !t.publication.isMuted) ??
     remotes[remotes.length - 1];
   const me = tracks.find((t) => t.participant.isLocal);
+  const waiting = (
+    <div className="flex h-full items-center justify-center rounded-xl bg-gray-800 text-gray-300">
+      מחכים שהצד השני יצטרף…
+    </div>
+  );
+  if (stage) {
+    return (
+      <div className="relative min-h-0 flex-1">
+        {other ? <ParticipantTile trackRef={other} className="h-full overflow-hidden rounded-xl" /> : waiting}
+        {me && (
+          <div className="absolute bottom-3 left-3 aspect-video w-[22%] max-w-80 min-w-36 overflow-hidden rounded-xl shadow-2xl ring-2 ring-white/30">
+            <ParticipantTile trackRef={me} className="h-full overflow-hidden" />
+          </div>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,3fr)_minmax(0,2fr)] gap-2">
       {other ? (
         <ParticipantTile trackRef={other} className="min-h-0 overflow-hidden rounded-xl" />
       ) : (
-        <div className="flex items-center justify-center rounded-xl bg-gray-800 text-gray-300">
-          מחכים שהצד השני יצטרף…
-        </div>
+        waiting
       )}
       {me && <ParticipantTile trackRef={me} className="min-h-0 overflow-hidden rounded-xl" />}
     </div>
