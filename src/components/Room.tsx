@@ -6,6 +6,7 @@ import type { PlayerId } from "@/lib/quartets/engine";
 import type { Credential } from "@/lib/participant-types";
 import type { Activity, RoomView } from "@/lib/room-types";
 import { getBrowserClient } from "@/lib/supabase/browser";
+import ColorsBoard from "./ColorsBoard";
 import QuartetsBoard from "./QuartetsBoard";
 import RoomLayout from "./RoomLayout";
 import TherapistMenu, { SettingsSlot } from "./TherapistMenu";
@@ -117,6 +118,8 @@ export default function Room({ sessionId, joinToken, names }: Props) {
         game={
           activity === "quartets" ? (
             <QuartetsBoard credential={credential} names={names} signal={gameSignal} />
+          ) : activity === "colors" ? (
+            <ColorsBoard credential={credential} names={names} signal={gameSignal} />
           ) : null
         }
       />
