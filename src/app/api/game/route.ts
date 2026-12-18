@@ -71,6 +71,7 @@ function parseAction(raw: unknown): GameAction | null {
       return str(a.categoryId) ? { type: "layDown", categoryId: a.categoryId as string } : null;
     case "showChildHand":
     case "detectLies":
+    case "voiceAsk":
       return typeof a.value === "boolean" ? { type: a.type, value: a.value } : null;
     case "no":
     case "draw":

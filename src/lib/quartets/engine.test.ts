@@ -46,6 +46,7 @@ function base(): GameState {
     answer: null,
     showChildHand: false,
     detectLies: false,
+    voiceAsk: false,
     status: "playing",
     winner: null,
     seq: 1,
@@ -213,6 +214,13 @@ describe("detect lies (therapist option)", () => {
     expect(() => applyAction(s, "child", { type: "detectLies", value: false })).toThrow("therapist_only");
   });
 
+  it("voice asking is a therapist setting that survives a new deal", () => {
+    expect(() => applyAction(base(), "child", { type: "voiceAsk", value: true })).toThrow("therapist_only");
+    const s = applyAction(base(), "therapist", { type: "voiceAsk", value: true });
+    expect(viewFor(s, "child").voiceAsk).toBe(true);
+    expect(newGame({}, s).voiceAsk).toBe(true);
+  });
+
   it("survives a new deal", () => {
     const s = applyAction(base(), "therapist", { type: "detectLies", value: true });
     expect(newGame({}, s).detectLies).toBe(true);
@@ -242,5 +250,26 @@ describe("normalizeSupabaseUrl", () => {
     for (const u of ["https://a.supabase.co", "https://a.supabase.co/", " https://a.supabase.co/rest/v1/ "]) {
       expect(normalizeSupabaseUrl(u)).toBe("https://a.supabase.co");
     }
+  });
+});
+
+import { matchSpokenCard } from "./cards";
+describe("matchSpokenCard", () => {
+  const all = ["farm", "safari", "sea", "birds", "insects", "pets", "forest", "reptiles"];
+  it("finds the animal in a spoken question", () => {
+    expect(matchSpokenCard(["יש לך פרה?"], all)).toBe("farm:0");
+    expect(matchSpokenCard(["יש לך את הפרה"], all)).toBe("farm:0");
+    expect(matchSpokenCard(["יש לך ג'ירפה"], all)).toBe("safari:2");
+    expect(matchSpokenCard(["יש לך גירפה"], all)).toBe("safari:2");
+    expect(matchSpokenCard(["יש לך פרת משה רבנו"], all)).toBe("insects:2");
+  });
+  it("does not confuse similar words", () => {
+    expect(matchSpokenCard(["יש לך צבי"], all)).toBe("forest:2");
+    expect(matchSpokenCard(["יש לך צב ים"], all)).toBe("sea:3");
+  });
+  it("only looks at categories in play, and tries the next guess", () => {
+    expect(matchSpokenCard(["יש לך פרה"], ["sea"])).toBeNull();
+    expect(matchSpokenCard(["משהו אחר", "יש לך דולפין"], ["sea"])).toBe("sea:0");
+    expect(matchSpokenCard(["שלום"], all)).toBeNull();
   });
 });

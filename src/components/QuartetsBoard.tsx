@@ -1,7 +1,7 @@
 "use client";
 
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type Card as CardT, getCard, getCategory } from "@/lib/quartets/cards";
+import { type Card as CardT, getCard, getCategory, matchSpokenCard } from "@/lib/quartets/cards";
 import {
   type GameAction,
   type LogEntry,
@@ -43,6 +43,7 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
   const [checkSeq, setCheckSeq] = useState(0);
   const [pickerCat, setPickerCat] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [listening, setListening] = useState(false);
   // Sound on/off is remembered on this device.
   const [muted, setMuted] = useState(() => typeof window !== "undefined" && localStorage.getItem("quartets-muted") === "1");
   const mutedRef = useRef(muted);
@@ -132,6 +133,38 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
     }
   }
 
+
+  // Small messages fade away by themselves.
+  useEffect(() => {
+    if (!error) return;
+    const t = setTimeout(() => setError(null), 4000);
+    return () => clearTimeout(t);
+  }, [error]);
+
+  // Ask by voice: listen once, find the animal that was named, and show it
+  // on both screens (the same as choosing it with 📝).
+  function listen(categoryIds: string[]) {
+    const Recognition = speechRecognitionCtor();
+    if (!Recognition || listening) return;
+    const rec = new Recognition();
+    rec.lang = "he-IL";
+    rec.interimResults = false;
+    rec.maxAlternatives = 5;
+    rec.onresult = (e) => {
+      const heard = Array.from(e.results[0] ?? [], (alt) => alt.transcript);
+      const cardId = matchSpokenCard(heard, categoryIds);
+      if (cardId) act({ type: "request", cardId });
+      else setError("לא זיהיתי שם של חיה. אפשר לנסות שוב או לבחור ב-📝");
+    };
+    rec.onerror = (e) => {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") setError("צריך לאשר גישה למיקרופון");
+      else if (e.error !== "no-speech" && e.error !== "aborted") setError("זיהוי הדיבור לא עבד, אפשר לבחור ב-📝");
+    };
+    rec.onend = () => setListening(false);
+    setListening(true);
+    setError(null);
+    rec.start();
+  }
 
   // --- Flying cards: when a card is handed over or drawn, both screens see
   // it travel across the table. ---------------------------------------------
@@ -249,6 +282,21 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
             />
             לגלות אם {names.child} אומר/ת &quot;אין לי&quot; כשיש
           </label>
+          <label className="flex cursor-pointer items-start gap-2">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={view.voiceAsk}
+              disabled={busy}
+              onChange={(e) => act({ type: "voiceAsk", value: e.target.checked })}
+            />
+            <span>
+              לבקש בקול 🎤 (זיהוי דיבור)
+              <span className="block text-xs text-gray-500">
+                בכרום ובספארי הקול נשלח לזיהוי אצל גוגל או אפל. עובד רק בדפדפנים שתומכים בזה.
+              </span>
+            </span>
+          </label>
           {beingAsked && (
             <button
               type="button"
@@ -279,9 +327,9 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
         {view.request && playing && (
           <div className="flex flex-col items-center gap-1" title="הקלף שביקשו">
             <div className="rounded-lg ring-4 ring-sky-300">
-              <CardFace card={getCard(view.request)} tiny />
+              <CardFace card={getCard(view.request)} />
             </div>
-            <span className="text-lg">❓</span>
+            <span className="text-2xl">❓</span>
           </div>
         )}
 
@@ -417,63 +465,36 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
                 <IconButton label="להראות על המסך מה ביקשתי" onClick={() => setPicker((p) => (p === "show" ? null : "show"))} active={picker === "show"}>
                   📝
                 </IconButton>
-                <IconButton label="לסיים את התור" onClick={() => act({ type: "endTurn" })}>
-                  ⏭️
-                </IconButton>
+                {view.voiceAsk && speechRecognitionCtor() && (
+                  <IconButton
+                    label="לבקש בקול: לוחצים ואומרים למשל יש לך פרה?"
+                    onClick={() => listen(openCategories(view))}
+                    active={listening}
+                  >
+                    <span className={listening ? "animate-pulse" : ""}>🎤</span>
+                  </IconButton>
+                )}
+                {/* Drawing ends the turn; this is only needed once the pile is empty. */}
+                {view.deckCount === 0 && (
+                  <IconButton label="לסיים את התור" onClick={() => act({ type: "endTurn" })}>
+                    ⏭️
+                  </IconButton>
+                )}
               </div>
             )}
             <PlayerBadge name="את/ה" count={view.quartets[me].length} active={myTurn} />
           </div>
-          {/* My hand: a fan per quartet group, a clear gap between groups */}
-          <div
-            ref={myHandRef}
-            className="order-last flex w-full min-w-0 flex-wrap items-end justify-center gap-x-6 gap-y-3 pt-3 md:order-none md:w-auto md:flex-1"
-          >
-            {[...handByCat.entries()].map(([catId, cards]) => {
-              const cat = getCategory(catId);
-              return (
-                <div key={catId} className="flex flex-col items-center gap-1">
-                  <div className="flex">
-                    {cards.map((c, i) => {
-                      const selected = selectedCard === c.id;
-                      const tilt = (i - (cards.length - 1) / 2) * 5;
-                      return (
-                        <button
-                          key={c.id}
-                          type="button"
-                          disabled={!beingAsked || busy}
-                          onClick={() => setSelectedCard(selected ? null : c.id)}
-                          style={{ transform: `rotate(${-tilt}deg) translateY(${selected ? -18 : Math.abs(tilt) * 0.6}px)` }}
-                          className={`relative rounded-lg transition ${i > 0 ? "-ms-7 lg:-ms-9" : ""} ${
-                            selected ? "z-20 ring-4 ring-amber-300" : "hover:z-10"
-                          } ${beingAsked ? "cursor-pointer hover:-translate-y-2" : "cursor-default"} ${
-                            fresh === c.id ? "ring-4 ring-lime-300" : ""
-                          }`}
-                        >
-                          <CardFace card={c} />
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <span
-                    className="rounded-full px-2 py-0.5 text-xs font-bold text-white shadow"
-                    style={{ backgroundColor: cat.color }}
-                  >
-                    {cat.name} · {cards.length}/4
-                  </span>
-                  {cards.length === 4 && playing && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => act({ type: "layDown", categoryId: catId })}
-                      className="rounded-full bg-amber-400 px-3 py-1 text-sm font-bold text-amber-950 shadow hover:bg-amber-300"
-                    >
-                      להניח רביעייה ✨
-                    </button>
-                  )}
-                </div>
-              );
-            })}
+          {/* My hand: one compact stack per quartet group, always in one row */}
+          <div ref={myHandRef} className="order-last w-full min-w-0 md:order-none md:w-auto md:flex-1">
+            <HandRow
+              groups={[...handByCat.entries()]}
+              selectedCard={selectedCard}
+              freshCard={fresh}
+              canGive={beingAsked && !busy}
+              onSelect={(id) => setSelectedCard(id === selectedCard ? null : id)}
+              canLayDown={playing && !busy}
+              onLayDown={(catId) => act({ type: "layDown", categoryId: catId })}
+            />
           </div>
           <QuartetPiles cats={view.quartets[me]} />
         </div>
@@ -547,7 +568,7 @@ function groupByCategory(hand: string[]) {
   return map;
 }
 
-function CardFace({ card, tiny }: { card: CardT; tiny?: boolean }) {
+function CardFace({ card, tiny, hand }: { card: CardT; tiny?: boolean; hand?: boolean }) {
   const cat = getCategory(card.categoryId);
   if (tiny) {
     return (
@@ -565,15 +586,19 @@ function CardFace({ card, tiny }: { card: CardT; tiny?: boolean }) {
   // quartet listed underneath so you know what else to ask for.
   return (
     <div
-      className="flex h-32 w-[5.5rem] flex-col items-center rounded-lg border-[3px] bg-white p-1 text-gray-900 shadow lg:h-40 lg:w-28 2xl:h-48 2xl:w-32"
+      className={`relative flex flex-col items-center rounded-lg border-[3px] bg-white p-1 text-gray-900 shadow ${
+        hand ? "h-36 w-24" : "h-32 w-[5.5rem] lg:h-40 lg:w-28 2xl:h-48 2xl:w-32"
+      }`}
       style={{ borderColor: cat.color }}
     >
+      {/* Corner mark, like a real card: visible even when cards are stacked */}
+      <span className="absolute top-0.5 start-1 text-sm leading-none">{card.emoji}</span>
       <span className="text-[10px] leading-tight font-bold" style={{ color: cat.color }}>
         {cat.name}
       </span>
-      <span className="text-3xl leading-tight lg:text-4xl 2xl:text-5xl">{card.emoji}</span>
-      <span className="text-xs leading-tight font-bold lg:text-sm 2xl:text-base">{card.name}</span>
-      <ul className="mt-auto w-full border-t pt-0.5 text-[10px] leading-[1.2] lg:text-[11px] 2xl:text-xs" style={{ borderColor: cat.color }}>
+      <span className={`text-3xl leading-tight ${hand ? "" : "lg:text-4xl 2xl:text-5xl"}`}>{card.emoji}</span>
+      <span className={`text-xs leading-tight font-bold ${hand ? "" : "lg:text-sm 2xl:text-base"}`}>{card.name}</span>
+      <ul className={`mt-auto w-full border-t pt-0.5 leading-[1.2] ${hand ? "text-[11px]" : "text-[10px] lg:text-[11px] 2xl:text-xs"}`} style={{ borderColor: cat.color }}>
         {cat.cards.map((c) => (
           <li
             key={c.id}
@@ -740,4 +765,131 @@ function playCardSound() {
   } catch {
     // No sound available; the game works the same.
   }
+}
+
+// Minimal typing for the browser's speech recognition (not in TS's DOM lib).
+type SpeechRecognitionLike = {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: ((e: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+};
+function speechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
+  if (typeof window === "undefined") return null;
+  const w = window as unknown as Record<string, unknown>;
+  return ((w.SpeechRecognition ?? w.webkitSpeechRecognition) as new () => SpeechRecognitionLike) ?? null;
+}
+
+// Hand layout (px). Cards in a group are stacked so only a strip of each
+// shows; pointing at (or tapping) a group spreads it out over its
+// neighbours without moving anything else on the table.
+const HAND_CARD_W = 96;
+const HAND_STEP = 26; // visible strip of a stacked card
+const HAND_SPREAD = HAND_CARD_W + 6 - HAND_STEP; // extra shift per card when spread
+
+function HandRow({
+  groups,
+  selectedCard,
+  freshCard,
+  canGive,
+  onSelect,
+  canLayDown,
+  onLayDown,
+}: {
+  groups: [string, CardT[]][];
+  selectedCard: string | null;
+  freshCard: string | null;
+  canGive: boolean;
+  onSelect: (cardId: string) => void;
+  canLayDown: boolean;
+  onLayDown: (categoryId: string) => void;
+}) {
+  const [open, setOpen] = useState<string | null>(null);
+  const outer = useRef<HTMLDivElement>(null);
+  const inner = useRef<HTMLDivElement>(null);
+  const [scale, setScale] = useState(1);
+
+  // Never wrap to a second row on a computer: shrink the whole hand instead.
+  useLayoutEffect(() => {
+    const o = outer.current;
+    const i = inner.current;
+    if (!o || !i) return;
+    const fit = () => {
+      const wide = window.matchMedia("(min-width: 768px)").matches;
+      setScale(wide ? Math.min(1, o.clientWidth / Math.max(1, i.scrollWidth)) : 1);
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(o);
+    ro.observe(i);
+    return () => ro.disconnect();
+  }, []);
+
+  return (
+    <div ref={outer} className="flex justify-center">
+      <div
+        ref={inner}
+        className="flex flex-wrap items-end justify-center gap-x-4 gap-y-3 pt-3 md:flex-nowrap"
+        style={{ transform: scale < 1 ? `scale(${scale})` : undefined, transformOrigin: "center bottom" }}
+      >
+        {groups.map(([catId, cards]) => {
+          const cat = getCategory(catId);
+          const spread = open === catId || cards.some((c) => c.id === selectedCard);
+          return (
+            <div
+              key={catId}
+              className={`relative flex shrink-0 flex-col items-center gap-1 ${spread ? "z-20" : ""}`}
+              onMouseEnter={() => setOpen(catId)}
+              onMouseLeave={() => setOpen((o) => (o === catId ? null : o))}
+            >
+              <div className="flex">
+                {cards.map((c, i) => {
+                  const selected = selectedCard === c.id;
+                  const mid = (cards.length - 1) / 2;
+                  const tilt = spread ? (i - mid) * 3 : (i - mid) * 4;
+                  const shift = spread ? -(i - mid) * HAND_SPREAD : 0; // RTL: later cards sit to the left
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      aria-disabled={!canGive}
+                      // When asked: pick the card to hand over. Otherwise a tap
+                      // spreads / folds the group (for touch screens).
+                      onClick={() => (canGive ? onSelect(c.id) : setOpen((o) => (o === catId ? null : catId)))}
+                      style={{
+                        marginInlineStart: i > 0 ? HAND_STEP - HAND_CARD_W : 0,
+                        transform: `translateX(${shift}px) rotate(${-tilt}deg) translateY(${selected ? -18 : 0}px)`,
+                        zIndex: selected ? 30 : i,
+                      }}
+                      className={`relative rounded-lg transition-transform duration-200 ${
+                        selected ? "ring-4 ring-amber-300" : freshCard === c.id ? "ring-4 ring-lime-300" : ""
+                      } ${canGive ? "cursor-pointer" : "cursor-default"}`}
+                      aria-label={c.name}
+                    >
+                      <CardFace card={c} hand />
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="rounded-full px-2 py-0.5 text-xs font-bold text-white shadow" style={{ backgroundColor: cat.color }}>
+                {cat.name} · {cards.length}/4
+              </span>
+              {cards.length === 4 && canLayDown && (
+                <button
+                  type="button"
+                  onClick={() => onLayDown(catId)}
+                  className="rounded-full bg-amber-400 px-3 py-1 text-sm font-bold text-amber-950 shadow hover:bg-amber-300"
+                >
+                  להניח רביעייה ✨
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 }

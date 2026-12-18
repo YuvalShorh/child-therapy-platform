@@ -146,3 +146,56 @@ export function getCategory(id: string): Category {
 export function categoryOf(cardId: string): string {
   return getCard(cardId).categoryId;
 }
+
+// ---------------------------------------------------------------------------
+// Voice asking: find which card a player named out loud ("יש לך פרה?").
+
+/** Other ways a name may come back from speech recognition. */
+const ALIASES: Record<string, string[]> = {
+  "insects:2": ["פרת משה רבינו"],
+  "sea:1": ["לויתן"],
+  "sea:3": ["צב הים"],
+  "birds:2": ["פינגוין"],
+  "farm:2": ["תרנגול"],
+};
+
+function normalize(text: string): string[] {
+  return text
+    .replace(/[\u0591-\u05C7]/g, "") // niqqud
+    .replace(/['"׳״`]/g, "") // ג'ירפה -> גירפה
+    .replace(/[^\u05D0-\u05EAa-z0-9]+/gi, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+const PREFIXES = "הובלמש";
+
+function containsPhrase(words: string[], phrase: string[]): boolean {
+  for (let i = 0; i + phrase.length <= words.length; i++) {
+    const first = words[i];
+    const firstOk =
+      first === phrase[0] ||
+      (first.length === phrase[0].length + 1 && PREFIXES.includes(first[0]) && first.slice(1) === phrase[0]);
+    if (firstOk && phrase.slice(1).every((w, j) => words[i + 1 + j] === w)) return true;
+  }
+  return false;
+}
+
+/**
+ * Given what speech recognition heard (best guesses first), return the card
+ * that was named, looking only at the given categories. Longest name wins,
+ * so "צב ים" beats "צבי" and "פרת משה רבנו" beats nothing else by accident.
+ */
+export function matchSpokenCard(heard: string[], categoryIds: string[]): string | null {
+  const candidates = CATEGORIES.filter((c) => categoryIds.includes(c.id))
+    .flatMap((c) => c.cards)
+    .flatMap((card) => [card.name, ...(ALIASES[card.id] ?? [])].map((n) => ({ id: card.id, words: normalize(n) })))
+    .sort((a, b) => b.words.join(" ").length - a.words.join(" ").length);
+  for (const text of heard) {
+    const words = normalize(text);
+    const hit = candidates.find((c) => containsPhrase(words, c.words));
+    if (hit) return hit.id;
+  }
+  return null;
+}
