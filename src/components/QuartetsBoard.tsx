@@ -193,7 +193,7 @@ export default function QuartetsBoard({ credential, sessionId, names }: Props) {
                 onClick={() => act({ type: "endTurn" })}
                 className="rounded-full bg-gray-700 px-4 py-1.5 text-sm font-semibold text-white hover:bg-gray-800"
               >
-                סיימתי, התור של {names[other]} ⬅️
+                לסיים את התור ⬅️
               </button>
             </div>
           )}
